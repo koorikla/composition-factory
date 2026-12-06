@@ -4,7 +4,7 @@ BIN       := bin/cf
 VERSION   := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 BLUEPRINT ?= testdata/xqueue.cf.yaml
 OUT       ?= out
-STATICCHECK := v0.8.1
+STATICCHECK := v0.8.2
 
 # Heavy gates share this many machine-wide slots (scripts/driver/lock.sh).
 # Measured 2026-09-11: 4 concurrent e2e suites flaked most, 3 and 2 were
