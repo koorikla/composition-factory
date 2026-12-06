@@ -19,6 +19,7 @@ import (
 	"github.com/koorikla/compositionfactory/internal/blueprint"
 	"github.com/koorikla/compositionfactory/internal/cache"
 	"github.com/koorikla/compositionfactory/internal/schema"
+	"github.com/koorikla/compositionfactory/internal/schema/k8s"
 )
 
 // Options configures the adoption parser.
@@ -2959,18 +2960,18 @@ func isWholeObjectParam(bp *blueprint.Blueprint, paramName string, targetField .
 	if len(targetField) > 0 {
 		tf = targetField[0]
 	}
-	return isWholeObjectParamForFields(bp, paramName, tf, nil)
+	return isWholeObjectParamForFields(bp, paramName, tf, nil, nil)
 }
 
-func isWholeObjectParamForResource(bp *blueprint.Blueprint, paramName string, targetField string, res *blueprint.Resource) bool {
+func isWholeObjectParamForResource(bp *blueprint.Blueprint, paramName string, targetField string, res *blueprint.Resource, knownFields map[string]*schema.Node) bool {
 	var fields map[string]blueprint.Field
 	if res != nil {
 		fields = res.Fields
 	}
-	return isWholeObjectParamForFields(bp, paramName, targetField, fields)
+	return isWholeObjectParamForFields(bp, paramName, targetField, fields, knownFields)
 }
 
-func isWholeObjectParamForFields(bp *blueprint.Blueprint, paramName string, targetField string, fields map[string]blueprint.Field) bool {
+func isWholeObjectParamForFields(bp *blueprint.Blueprint, paramName string, targetField string, fields map[string]blueprint.Field, knownFields map[string]*schema.Node) bool {
 	if bp == nil || bp.Spec.XRD.Parameters == nil || paramName == "" {
 		return false
 	}
@@ -2990,7 +2991,7 @@ func isWholeObjectParamForFields(bp *blueprint.Blueprint, paramName string, targ
 		return true
 	}
 	if p.Type == "object" {
-		if targetField != "" && isAdoptMapTargetWithFields(targetField, fields, bp) {
+		if targetField != "" && isAdoptMapTargetWithFields(targetField, fields, bp, knownFields) {
 			return false
 		}
 		return true
@@ -2998,11 +2999,12 @@ func isWholeObjectParamForFields(bp *blueprint.Blueprint, paramName string, targ
 	return false
 }
 
-func isAdoptMapTargetWithFields(targetField string, fields map[string]blueprint.Field, bp *blueprint.Blueprint) bool {
-	if isAdoptMapField(targetField) {
+func isAdoptMapTargetWithFields(targetField string, fields map[string]blueprint.Field, bp *blueprint.Blueprint, knownFields map[string]*schema.Node) bool {
+	if isAdoptMapFieldWithSchema(targetField, knownFields) {
 		return true
 	}
-	if strings.Contains(targetField, "[") {
+	_, _, isMap := blueprint.ParseFieldPath(targetField)
+	if isMap {
 		return false
 	}
 	prefix := targetField + "["
@@ -3102,9 +3104,14 @@ func parseClassicComposition(resources []any, patchSets []any, bp *blueprint.Blu
 
 		// Apply patches
 		if patches, ok := resMap["patches"].([]any); ok {
+			store := opts.Store
+			if store == nil && opts.CacheDir != "" {
+				store = cache.New(opts.CacheDir)
+			}
+			knownFields := resourceFieldNodes(res, store, bp)
 			for patchIdx, pRaw := range patches {
 				patchPath := fmt.Sprintf("resource.%s.patches[%d]", res.Name, patchIdx)
-				applyPatch(pRaw, patchPath, res, bp, report, patchSetsMap, make(map[string]bool))
+				applyPatch(pRaw, patchPath, res, bp, report, patchSetsMap, make(map[string]bool), knownFields)
 			}
 		}
 
@@ -3122,7 +3129,7 @@ func parseClassicComposition(resources []any, patchSets []any, bp *blueprint.Blu
 	return nil
 }
 
-func applyPatch(pRaw any, patchPath string, res *blueprint.Resource, bp *blueprint.Blueprint, report *LossReport, patchSetsMap map[string][]any, visited map[string]bool) {
+func applyPatch(pRaw any, patchPath string, res *blueprint.Resource, bp *blueprint.Blueprint, report *LossReport, patchSetsMap map[string][]any, visited map[string]bool, knownFields map[string]*schema.Node) {
 	pMap, ok := pRaw.(map[string]any)
 	if !ok {
 		return
@@ -3149,7 +3156,7 @@ func applyPatch(pRaw any, patchPath string, res *blueprint.Resource, bp *bluepri
 		}
 		visited[patchSetName] = true
 		for _, psPatchRaw := range psPatches {
-			applyPatch(psPatchRaw, patchPath, res, bp, report, patchSetsMap, visited)
+			applyPatch(psPatchRaw, patchPath, res, bp, report, patchSetsMap, visited, knownFields)
 		}
 		delete(visited, patchSetName)
 		return
@@ -3168,8 +3175,8 @@ func applyPatch(pRaw any, patchPath string, res *blueprint.Resource, bp *bluepri
 
 		if strings.HasPrefix(toPath, "spec.forProvider.") {
 			targetField := strings.TrimPrefix(toPath, "spec.forProvider.")
-			targetField = normalizeMapFieldPath(targetField)
-			if isParamPatch && !isReservedCompositeField(paramName) && isWholeObjectParamForResource(bp, paramName, targetField, res) {
+			targetField = normalizeMapFieldPathWithSchema(targetField, knownFields)
+			if isParamPatch && !isReservedCompositeField(paramName) && isWholeObjectParamForResource(bp, paramName, targetField, res, knownFields) {
 				report.Record(patchPath,
 					fmt.Sprintf("unsupported whole-object parameter wire from %q to %q; wire individual object members instead", fromPath, toPath))
 			} else if isParamPatch && paramName != "" && targetField != "" && !isReservedCompositeField(paramName) && isValidParamIdentifier(paramName) {
@@ -3179,7 +3186,7 @@ func applyPatch(pRaw any, patchPath string, res *blueprint.Resource, bp *bluepri
 				res.Fields[targetField] = blueprint.Field{
 					From: "params." + paramName,
 				}
-				if isAdoptMapField(targetField) {
+				if isAdoptMapFieldWithSchema(targetField, knownFields) {
 					ensureParamDeclaredTyped(bp, paramName, "object")
 				} else {
 					ensureParamDeclared(bp, paramName)
@@ -3189,8 +3196,8 @@ func applyPatch(pRaw any, patchPath string, res *blueprint.Resource, bp *bluepri
 					fmt.Sprintf("unsupported fromFieldPath %q in patch", fromPath))
 			}
 		} else if res.Provider != blueprint.NativeProvider && (toPath == "tags" || strings.HasPrefix(toPath, "tags.") || strings.HasPrefix(toPath, "tags[")) {
-			targetField := normalizeMapFieldPath(toPath)
-			if isParamPatch && !isReservedCompositeField(paramName) && isWholeObjectParamForResource(bp, paramName, targetField, res) {
+			targetField := normalizeMapFieldPathWithSchema(toPath, knownFields)
+			if isParamPatch && !isReservedCompositeField(paramName) && isWholeObjectParamForResource(bp, paramName, targetField, res, knownFields) {
 				report.Record(patchPath,
 					fmt.Sprintf("unsupported whole-object parameter wire from %q to %q; wire individual object members instead", fromPath, toPath))
 			} else if isParamPatch && paramName != "" && targetField != "" && !isReservedCompositeField(paramName) && isValidParamIdentifier(paramName) {
@@ -3200,7 +3207,7 @@ func applyPatch(pRaw any, patchPath string, res *blueprint.Resource, bp *bluepri
 				res.Fields[targetField] = blueprint.Field{
 					From: "params." + paramName,
 				}
-				if isAdoptMapField(targetField) {
+				if isAdoptMapFieldWithSchema(targetField, knownFields) {
 					ensureParamDeclaredTyped(bp, paramName, "object")
 				} else {
 					ensureParamDeclared(bp, paramName)
@@ -3214,8 +3221,8 @@ func applyPatch(pRaw any, patchPath string, res *blueprint.Resource, bp *bluepri
 				fmt.Sprintf("unsupported toFieldPath %q in patch (initProvider is not supported in blueprint)", toPath))
 		} else if strings.HasPrefix(toPath, "spec.") {
 			if res.Provider == blueprint.NativeProvider {
-				targetField := normalizeMapFieldPath(toPath)
-				if isParamPatch && !isReservedCompositeField(paramName) && isWholeObjectParamForResource(bp, paramName, targetField, res) {
+				targetField := normalizeMapFieldPathWithSchema(toPath, knownFields)
+				if isParamPatch && !isReservedCompositeField(paramName) && isWholeObjectParamForResource(bp, paramName, targetField, res, knownFields) {
 					report.Record(patchPath,
 						fmt.Sprintf("unsupported whole-object parameter wire from %q to %q; wire individual object members instead", fromPath, toPath))
 				} else if isParamPatch && paramName != "" && targetField != "" && !isReservedCompositeField(paramName) && isValidParamIdentifier(paramName) {
@@ -3225,7 +3232,7 @@ func applyPatch(pRaw any, patchPath string, res *blueprint.Resource, bp *bluepri
 					res.Fields[targetField] = blueprint.Field{
 						From: "params." + paramName,
 					}
-					if isAdoptMapField(targetField) {
+					if isAdoptMapFieldWithSchema(targetField, knownFields) {
 						ensureParamDeclaredTyped(bp, paramName, "object")
 					} else {
 						ensureParamDeclared(bp, paramName)
@@ -3240,7 +3247,7 @@ func applyPatch(pRaw any, patchPath string, res *blueprint.Resource, bp *bluepri
 				if !isValidEnvelopeKey(targetField) {
 					report.Record(patchPath,
 						fmt.Sprintf("unsupported toFieldPath %q in patch", toPath))
-				} else if isParamPatch && !isReservedCompositeField(paramName) && isWholeObjectParamForResource(bp, paramName, targetField, res) {
+				} else if isParamPatch && !isReservedCompositeField(paramName) && isWholeObjectParamForResource(bp, paramName, targetField, res, nil) {
 					report.Record(patchPath,
 						fmt.Sprintf("unsupported whole-object parameter wire from %q to %q; wire individual object members instead", fromPath, toPath))
 				} else if isParamPatch && paramName != "" && isValidParamIdentifier(paramName) {
@@ -3262,7 +3269,7 @@ func applyPatch(pRaw any, patchPath string, res *blueprint.Resource, bp *bluepri
 				annKey = strings.TrimSuffix(strings.TrimPrefix(toPath, "metadata.annotations["), "]")
 				annKey = strings.Trim(annKey, `"'`)
 			}
-			if isParamPatch && !isReservedCompositeField(paramName) && isWholeObjectParamForResource(bp, paramName, annKey, res) {
+			if isParamPatch && !isReservedCompositeField(paramName) && isWholeObjectParamForResource(bp, paramName, annKey, res, nil) {
 				report.Record(patchPath,
 					fmt.Sprintf("unsupported whole-object parameter wire from %q to %q; wire individual object members instead", fromPath, toPath))
 			} else if isParamPatch && paramName != "" && annKey != "" && isValidParamIdentifier(paramName) {
@@ -3282,8 +3289,8 @@ func applyPatch(pRaw any, patchPath string, res *blueprint.Resource, bp *bluepri
 				report.Record(patchPath,
 					fmt.Sprintf("managed resource metadata field %q is not supported in blueprint", toPath))
 			} else {
-				targetField := normalizeMapFieldPath(toPath)
-				if isParamPatch && !isReservedCompositeField(paramName) && isWholeObjectParamForResource(bp, paramName, targetField, res) {
+				targetField := normalizeMapFieldPathWithSchema(toPath, knownFields)
+				if isParamPatch && !isReservedCompositeField(paramName) && isWholeObjectParamForResource(bp, paramName, targetField, res, knownFields) {
 					report.Record(patchPath,
 						fmt.Sprintf("unsupported whole-object parameter wire from %q to %q; wire individual object members instead", fromPath, toPath))
 				} else if isParamPatch && paramName != "" && isValidParamIdentifier(paramName) {
@@ -3293,7 +3300,7 @@ func applyPatch(pRaw any, patchPath string, res *blueprint.Resource, bp *bluepri
 					res.Fields[targetField] = blueprint.Field{
 						From: "params." + paramName,
 					}
-					if isAdoptMapField(targetField) {
+					if isAdoptMapFieldWithSchema(targetField, knownFields) {
 						ensureParamDeclaredTyped(bp, paramName, "object")
 					} else {
 						ensureParamDeclared(bp, paramName)
@@ -3304,8 +3311,8 @@ func applyPatch(pRaw any, patchPath string, res *blueprint.Resource, bp *bluepri
 				}
 			}
 		} else if res.Provider == blueprint.NativeProvider {
-			targetField := normalizeMapFieldPath(toPath)
-			if isParamPatch && !isReservedCompositeField(paramName) && isWholeObjectParamForResource(bp, paramName, targetField, res) {
+			targetField := normalizeMapFieldPathWithSchema(toPath, knownFields)
+			if isParamPatch && !isReservedCompositeField(paramName) && isWholeObjectParamForResource(bp, paramName, targetField, res, knownFields) {
 				report.Record(patchPath,
 					fmt.Sprintf("unsupported whole-object parameter wire from %q to %q; wire individual object members instead", fromPath, toPath))
 			} else if isParamPatch && paramName != "" && targetField != "" && !isReservedCompositeField(paramName) && isValidParamIdentifier(paramName) {
@@ -3315,7 +3322,7 @@ func applyPatch(pRaw any, patchPath string, res *blueprint.Resource, bp *bluepri
 				res.Fields[targetField] = blueprint.Field{
 					From: "params." + paramName,
 				}
-				if isAdoptMapField(targetField) {
+				if isAdoptMapFieldWithSchema(targetField, knownFields) {
 					ensureParamDeclaredTyped(bp, paramName, "object")
 				} else {
 					ensureParamDeclared(bp, paramName)
@@ -3346,7 +3353,7 @@ func applyPatch(pRaw any, patchPath string, res *blueprint.Resource, bp *bluepri
 
 		if strings.HasPrefix(toPath, "spec.forProvider.") {
 			targetField := strings.TrimPrefix(toPath, "spec.forProvider.")
-			targetField = normalizeMapFieldPath(targetField)
+			targetField = normalizeMapFieldPathWithSchema(targetField, knownFields)
 			if targetField != "" {
 				if res.Fields == nil {
 					res.Fields = make(map[string]blueprint.Field)
@@ -3356,7 +3363,7 @@ func applyPatch(pRaw any, patchPath string, res *blueprint.Resource, bp *bluepri
 				report.Record(patchPath, fmt.Sprintf("unsupported toFieldPath %q in patch", toPath))
 			}
 		} else if res.Provider != blueprint.NativeProvider && (toPath == "tags" || strings.HasPrefix(toPath, "tags.") || strings.HasPrefix(toPath, "tags[")) {
-			targetField := normalizeMapFieldPath(toPath)
+			targetField := normalizeMapFieldPathWithSchema(toPath, knownFields)
 			if targetField != "" {
 				if res.Fields == nil {
 					res.Fields = make(map[string]blueprint.Field)
@@ -3369,7 +3376,7 @@ func applyPatch(pRaw any, patchPath string, res *blueprint.Resource, bp *bluepri
 			report.Record(patchPath, fmt.Sprintf("unsupported toFieldPath %q in patch (initProvider is not supported in blueprint)", toPath))
 		} else if strings.HasPrefix(toPath, "spec.") {
 			if res.Provider == blueprint.NativeProvider {
-				targetField := normalizeMapFieldPath(toPath)
+				targetField := normalizeMapFieldPathWithSchema(toPath, knownFields)
 				if targetField != "" {
 					if res.Fields == nil {
 						res.Fields = make(map[string]blueprint.Field)
@@ -3408,14 +3415,14 @@ func applyPatch(pRaw any, patchPath string, res *blueprint.Resource, bp *bluepri
 			if res.Provider != blueprint.NativeProvider {
 				report.Record(patchPath, fmt.Sprintf("managed resource metadata field %q is not supported in blueprint", toPath))
 			} else {
-				targetField := normalizeMapFieldPath(toPath)
+				targetField := normalizeMapFieldPathWithSchema(toPath, knownFields)
 				if res.Fields == nil {
 					res.Fields = make(map[string]blueprint.Field)
 				}
 				res.Fields[targetField] = wireField
 			}
 		} else if res.Provider == blueprint.NativeProvider {
-			targetField := normalizeMapFieldPath(toPath)
+			targetField := normalizeMapFieldPathWithSchema(toPath, knownFields)
 			if targetField != "" {
 				if res.Fields == nil {
 					res.Fields = make(map[string]blueprint.Field)
@@ -3636,6 +3643,7 @@ func resourceFromMap(m map[string]any, opts Options, placeholders []string, repo
 		res.Envelope = make(map[string]blueprint.Field)
 	}
 	isNative := res.Provider == blueprint.NativeProvider
+	knownFields := resourceFieldNodes(res, store, bp)
 
 	meta, _ := m["metadata"].(map[string]any)
 	// Extract annotations
@@ -3743,7 +3751,7 @@ func resourceFromMap(m map[string]any, opts Options, placeholders []string, repo
 		}
 		if len(otherMeta) > 0 {
 			if isNative {
-				extractFields("metadata", otherMeta, res.Fields, placeholders, res.Name, report, nameMapping, bp, isNative)
+				extractFields("metadata", otherMeta, res.Fields, placeholders, res.Name, report, nameMapping, bp, isNative, knownFields)
 			} else {
 				keys := make([]string, 0, len(otherMeta))
 				for k := range otherMeta {
@@ -3781,14 +3789,14 @@ func resourceFromMap(m map[string]any, opts Options, placeholders []string, repo
 		otherTop[k] = v
 	}
 	if len(otherTop) > 0 {
-		extractFields("", otherTop, res.Fields, placeholders, res.Name, report, nameMapping, bp, isNative)
+		extractFields("", otherTop, res.Fields, placeholders, res.Name, report, nameMapping, bp, isNative, knownFields)
 	}
 
 	// Extract spec fields
 	if spec, ok := m["spec"].(map[string]any); ok {
 		if !isNative {
 			if forProvider, ok := spec["forProvider"].(map[string]any); ok {
-				extractFields("", forProvider, res.Fields, placeholders, res.Name, report, nameMapping, bp, isNative)
+				extractFields("", forProvider, res.Fields, placeholders, res.Name, report, nameMapping, bp, isNative, knownFields)
 			}
 			if initProvider, ok := spec["initProvider"].(map[string]any); ok {
 				initKeys := make([]string, 0, len(initProvider))
@@ -3835,7 +3843,7 @@ func resourceFromMap(m map[string]any, opts Options, placeholders []string, repo
 				extractEnvelopeFields("", map[string]any{k: v}, res.Envelope, placeholders, res.Name, report, nameMapping, bp)
 			}
 		} else {
-			extractFields("spec", spec, res.Fields, placeholders, res.Name, report, nameMapping, bp, isNative)
+			extractFields("spec", spec, res.Fields, placeholders, res.Name, report, nameMapping, bp, isNative, knownFields)
 		}
 	}
 
@@ -3932,7 +3940,7 @@ func extractEnvelopeFields(prefix string, obj map[string]any, out map[string]blu
 				continue
 			}
 			if pName := matchParamVar(rawStr); pName != "" {
-				if isWholeObjectParamForFields(bp, pName, path, out) {
+				if isWholeObjectParamForFields(bp, pName, path, out, nil) {
 					if report != nil {
 						report.Record("resource."+resName+".spec."+path, fmt.Sprintf("unsupported whole-object parameter wire from %q; wire individual object members instead", pName))
 					}
@@ -3975,6 +3983,75 @@ func extractEnvelopeFields(prefix string, obj map[string]any, out map[string]blu
 	}
 }
 
+// resourceFieldNodes resolves the schema FieldTree for res and indexes its
+// nodes by dotted path (with [0] array placeholders) for map-field detection.
+func resourceFieldNodes(res *blueprint.Resource, store *cache.Store, bp *blueprint.Blueprint) map[string]*schema.Node {
+	if res == nil {
+		return nil
+	}
+	wantNamespaced := bp == nil || bp.Spec.XRD.Scope == "Namespaced" || bp.Spec.XRD.Scope == ""
+	var crd *schema.CRD
+	if res.Provider == blueprint.NativeProvider {
+		if nativeCRDs, err := k8s.Kinds(); err == nil {
+			crd = resolveResourceCRD(nativeCRDs, *res, wantNamespaced)
+		}
+	} else if store != nil {
+		if res.Provider != "" {
+			if got, err := store.Load(res.Provider); err == nil {
+				crd = resolveResourceCRD(got, *res, wantNamespaced)
+			}
+		}
+		if crd == nil {
+			if list, err := store.List(); err == nil {
+				var all []schema.CRD
+				for _, ref := range list {
+					if got, err := store.Load(ref); err == nil {
+						all = append(all, got...)
+					}
+				}
+				crd = resolveResourceCRD(all, *res, wantNamespaced)
+			}
+		}
+	}
+	if crd == nil && res.Provider == "cluster" {
+		if nativeCRDs, err := k8s.Kinds(); err == nil {
+			crd = resolveResourceCRD(nativeCRDs, *res, wantNamespaced)
+		}
+	}
+	if crd == nil {
+		return nil
+	}
+	nodes, err := crd.FieldTree()
+	if err != nil || len(nodes) == 0 {
+		return nil
+	}
+	known := make(map[string]*schema.Node)
+	walkNodes(nodes, "", known)
+	return known
+}
+
+func isSchemaMapPrefix(prefix string, knownFields map[string]*schema.Node) bool {
+	if prefix == "" || len(knownFields) == 0 {
+		return false
+	}
+	lookup := reArrayIdx.ReplaceAllString(prefix, "[0]")
+	n := knownFields[lookup]
+	return n != nil && n.Type == "map"
+}
+
+func isMapFieldKey(prefix, nextKey string, knownFields map[string]*schema.Node) bool {
+	if prefix == "" {
+		return false
+	}
+	if len(knownFields) > 0 {
+		lookup := reArrayIdx.ReplaceAllString(prefix, "[0]")
+		if n := knownFields[lookup]; n != nil {
+			return n.Type == "map"
+		}
+	}
+	return isMapFieldPrefix(prefix, nextKey)
+}
+
 func isMapFieldPrefix(prefix, nextKey string) bool {
 	lower := strings.ToLower(prefix)
 	if prefix == "data" || prefix == "stringData" || prefix == "binaryData" || lower == "tags" {
@@ -3990,6 +4067,35 @@ func isMapFieldPrefix(prefix, nextKey string) bool {
 		return true
 	}
 	return false
+}
+
+func normalizeMapFieldPathWithSchema(fieldPath string, knownFields map[string]*schema.Node) string {
+	fieldPath = reBracketQuoted.ReplaceAllString(fieldPath, "[$1]")
+	if strings.HasSuffix(fieldPath, "]") {
+		return fieldPath
+	}
+	if len(knownFields) > 0 {
+		for i := 0; i < len(fieldPath); i++ {
+			if fieldPath[i] == '.' {
+				prefix := fieldPath[:i]
+				if isSchemaMapPrefix(prefix, knownFields) {
+					return fmt.Sprintf("%s[%s]", prefix, fieldPath[i+1:])
+				}
+			}
+		}
+	}
+	return normalizeMapFieldPath(fieldPath)
+}
+
+func isAdoptMapFieldWithSchema(fieldPath string, knownFields map[string]*schema.Node) bool {
+	_, _, isMap := blueprint.ParseFieldPath(fieldPath)
+	if isMap {
+		return false
+	}
+	if isSchemaMapPrefix(fieldPath, knownFields) {
+		return true
+	}
+	return isAdoptMapField(fieldPath)
 }
 
 func normalizeMapFieldPath(fieldPath string) string {
@@ -4018,7 +4124,7 @@ func isMapField(leaves []schema.Leaf, path string) bool {
 	return false
 }
 
-func extractFields(prefix string, obj map[string]any, out map[string]blueprint.Field, placeholders []string, resName string, report *LossReport, nameMapping map[string]string, bp *blueprint.Blueprint, isNative bool) {
+func extractFields(prefix string, obj map[string]any, out map[string]blueprint.Field, placeholders []string, resName string, report *LossReport, nameMapping map[string]string, bp *blueprint.Blueprint, isNative bool, knownFields map[string]*schema.Node) {
 	keys := make([]string, 0, len(obj))
 	for k := range obj {
 		keys = append(keys, k)
@@ -4030,7 +4136,7 @@ func extractFields(prefix string, obj map[string]any, out map[string]blueprint.F
 			rawK := unmaskString(k, placeholders)
 			path := rawK
 			if prefix != "" {
-				if isMapFieldPrefix(prefix, rawK) {
+				if isMapFieldKey(prefix, rawK, knownFields) {
 					path = fmt.Sprintf("%s[%s]", prefix, rawK)
 				} else {
 					path = prefix + "." + rawK
@@ -4041,7 +4147,7 @@ func extractFields(prefix string, obj map[string]any, out map[string]blueprint.F
 		}
 		path := k
 		if prefix != "" {
-			if isMapFieldPrefix(prefix, k) {
+			if isMapFieldKey(prefix, k, knownFields) {
 				path = fmt.Sprintf("%s[%s]", prefix, k)
 			} else {
 				path = prefix + "." + k
@@ -4049,7 +4155,7 @@ func extractFields(prefix string, obj map[string]any, out map[string]blueprint.F
 		}
 		switch val := v.(type) {
 		case map[string]any:
-			extractFields(path, val, out, placeholders, resName, report, nameMapping, bp, isNative)
+			extractFields(path, val, out, placeholders, resName, report, nameMapping, bp, isNative, knownFields)
 		case string:
 			rawStr := unmaskString(val, placeholders)
 			if err := checkScalarClean(rawStr); err != nil {
@@ -4059,13 +4165,13 @@ func extractFields(prefix string, obj map[string]any, out map[string]blueprint.F
 			}
 			trimmed := strings.TrimSpace(rawStr)
 			if pName := matchParamVar(rawStr); pName != "" {
-				if isWholeObjectParamForFields(bp, pName, path, out) {
+				if isWholeObjectParamForFields(bp, pName, path, out, knownFields) {
 					if report != nil {
 						report.Record("resource."+resName+".spec."+path, fmt.Sprintf("unsupported whole-object parameter wire from %q; wire individual object members instead", pName))
 					}
 				} else if isValidParamIdentifier(pName) {
 					out[path] = blueprint.Field{From: "params." + pName}
-					if isAdoptMapField(path) {
+					if isAdoptMapFieldWithSchema(path, knownFields) {
 						ensureParamDeclaredTyped(bp, pName, "object")
 					}
 				} else {
@@ -4118,7 +4224,7 @@ func extractFields(prefix string, obj map[string]any, out map[string]blueprint.F
 				elemPath := fmt.Sprintf("%s[%d]", path, elemIdx)
 				switch elemVal := item.(type) {
 				case map[string]any:
-					extractFields(elemPath, elemVal, out, placeholders, resName, report, nameMapping, bp, isNative)
+					extractFields(elemPath, elemVal, out, placeholders, resName, report, nameMapping, bp, isNative, knownFields)
 				case string:
 					rawStr := unmaskString(elemVal, placeholders)
 					if err := checkScalarClean(rawStr); err != nil {
@@ -4128,7 +4234,7 @@ func extractFields(prefix string, obj map[string]any, out map[string]blueprint.F
 					}
 					trimmed := strings.TrimSpace(rawStr)
 					if pName := matchParamVar(rawStr); pName != "" {
-						if isWholeObjectParamForFields(bp, pName, elemPath, out) {
+						if isWholeObjectParamForFields(bp, pName, elemPath, out, knownFields) {
 							if report != nil {
 								report.Record("resource."+resName+".spec."+elemPath, fmt.Sprintf("unsupported whole-object parameter wire from %q; wire individual object members instead", pName))
 							}
