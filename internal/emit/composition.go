@@ -559,9 +559,12 @@ func checkFieldPaths(r blueprint.Resource, crd schema.CRD) error {
 		basePath, _, isMap := blueprint.ParseFieldPath(p)
 		// The schema tree addresses array elements as [0] (every element
 		// shares the element schema), so any numeric index normalizes to
-		// [0] for the lookup: env[1].name checks against env[0].name.
+		// [0] for the lookup: env[1].name checks against env[0].name, and
+		// containers[1].resources.requests[cpu] checks against
+		// containers[0].resources.requests.
 		lookup := arrayIdxRE.ReplaceAllString(p, "[0]")
-		if known[lookup] || (isMap && known[basePath]) {
+		normBase := arrayIdxRE.ReplaceAllString(basePath, "[0]")
+		if known[lookup] || (isMap && known[normBase]) {
 			continue
 		}
 		target := p
