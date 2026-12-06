@@ -424,6 +424,14 @@ function isFieldEffectivelyRequired(f, res, isEnvelope) {
   return true;
 }
 
+function fieldCardOpenHtml(path, type, depth, extraCls, badgeHtml, controlsHtml) {
+  var isDeep = !!path && path.indexOf(".") !== -1 && path.length > 20;
+  var style = depth !== null ? ' style="padding-left:' + (12 + Math.min(depth || 0, 3) * 6) + 'px"' : "";
+  return '<div class="fld' + (extraCls || "") + (isDeep ? " fld-deep" : "") + '"' + style + '>' +
+    '<div class="fld-h"><span class="n" title="' + esc(path) + '">' + esc(path) + '</span>' +
+    '<span class="t">' + esc(type) + "</span>" + (badgeHtml || "") + (controlsHtml || "") + "</div>";
+}
+
 function fieldRow(res, f, params, otherResources, otherStatusMap, env) {
   var entry = entryOf(res, f.path);
   var dm = docMode(entry);
@@ -448,11 +456,8 @@ function fieldRow(res, f, params, otherResources, otherStatusMap, env) {
     if (filter === "set" && !entry && !mapEntries.length) return "";
   }
 
-  var h = '<div class="fld' + (dm === "w" && entry ? " wired" : "") + '" style="padding-left:' + (12 + (f.depth || 0) * 11) + 'px">' +
-    '<div class="fld-h"><span class="n" title="' + esc(f.path) + '">' + esc(f.path) + '</span><span class="t">' + esc(f.type) + "</span>" +
-    (isReq ? '<span class="rq">req</span>' : "") +
-    modeButtons(f.path, m, false) +
-    '</div>' + formatDescHtml(f.description, f.path);
+  var h = fieldCardOpenHtml(f.path, f.type, f.depth, dm === "w" && entry ? " wired" : "", isReq ? '<span class="rq">req</span>' : "", modeButtons(f.path, m, false)) +
+    formatDescHtml(f.description, f.path);
 
   if (isMap) {
     if (m === "w") {
@@ -557,11 +562,10 @@ function envelopeFieldRow(res, f, params, otherResources, otherStatusMap, env) {
   var isEffectiveReq = isFieldEffectivelyRequired(f, res, true) && !isAuto;
   var isXr = entry && !entry.from && entry.raw === "{{ $xr }}";
 
-  var h = '<div class="fld' + (dm === "w" && entry ? " wired" : "") + (isAuto ? " auto-defaulted" : "") + '" style="padding-left:' + (12 + (f.depth || 0) * 11) + 'px">' +
-    '<div class="fld-h"><span class="n" title="' + esc(f.path) + '">' + esc(f.path) + '</span><span class="t">' + esc(f.type) + "</span>" +
-    (isEffectiveReq ? '<span class="rq">req</span>' : (isAuto ? '<span class="pill" style="font-size:9.5px;background:var(--wire-ref-soft);color:var(--wire-ref);padding:1px 4px;margin-left:2px" title="Filled automatically from providerName">auto</span>' : "")) +
-    modeButtons(f.path, m, true) +
-    '</div>' + formatDescHtml(f.description, f.path);
+  var envBadge = isEffectiveReq ? '<span class="rq">req</span>'
+    : (isAuto ? '<span class="pill" style="font-size:9.5px;background:var(--wire-ref-soft);color:var(--wire-ref);padding:1px 4px;margin-left:2px" title="Filled automatically from providerName">auto</span>' : "");
+  var h = fieldCardOpenHtml(f.path, f.type, f.depth, (dm === "w" && entry ? " wired" : "") + (isAuto ? " auto-defaulted" : ""), envBadge, modeButtons(f.path, m, true)) +
+    formatDescHtml(f.description, f.path);
 
   if (m === "w") {
     if (dm === "w" && !uiMode[mKey] && entry) {
@@ -899,10 +903,7 @@ async function renderResource(res) {
     var branches = (flds && flds.requiredBranches || []);
     var branchRows = (filter === "req" || filter === "all")
       ? branches.map(function (b) {
-          return '<div class="fld"><div class="fld-h">' +
-            '<span class="n" title="' + esc(b.path) + '">' + esc(b.path) + '</span>' +
-            '<span class="t">' + esc(b.type || "object") + '</span>' +
-            '<span class="rq">req</span></div>' +
+          return fieldCardOpenHtml(b.path, b.type || "object", null, "", '<span class="rq">req</span>', "") +
             '<div class="fld-d">required object \u2014 set its member fields (expand via All / search)</div></div>';
         }).join("")
       : "";
