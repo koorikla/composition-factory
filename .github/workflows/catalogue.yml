@@ -53,22 +53,41 @@ jobs:
         run: |
           set -euo pipefail
 
+          close_superseded() {
+            local keep_branch="${1:-}" comment="$2" old_pr
+            gh pr list --state open --limit 100 --json number,headRefName \
+              | jq -r --arg keep "$keep_branch" \
+                '.[] | select(.headRefName | startswith("catalogue/weekly-refresh-")) | select(.headRefName != $keep) | .number' \
+              | while read -r old_pr; do
+                  [ -n "$old_pr" ] || continue
+                  gh pr close "$old_pr" --comment "$comment" --delete-branch \
+                    || gh pr close "$old_pr" --comment "$comment"
+                done
+          }
+
           if git diff --quiet -- catalogue/providers.json; then
             echo "catalogue/providers.json is unchanged; nothing to open a PR for."
+            close_superseded "" "Closing stale refresh PR: catalogue/providers.json on main is already up to date."
             exit 0
           fi
 
           branch="catalogue/weekly-refresh-$(date -u +%Y-%m-%d)"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git checkout -b "$branch"
+          git checkout -B "$branch"
           git add catalogue/providers.json
           git commit -m "catalogue: refresh providers.json"
-          git push origin "$branch"
+          git push --force origin "$branch"
 
-          gh pr create \
-            --title "catalogue: weekly refresh" \
-            --body "Automated weekly refresh of \`catalogue/providers.json\` from crossplane-contrib's GitHub repositories and their ghcr.io images. See \`docs/catalogue.md\` for what this catalogue is, how it's built, and this project's \"label, don't hide\" policy for repositories with no resolvable image.
+          pr_num="$(gh pr list --state open --head "$branch" --json number | jq -r '.[0].number // empty')"
+          if [ -z "$pr_num" ]; then
+            pr_url="$(gh pr create \
+              --title "catalogue: weekly refresh" \
+              --body "Automated weekly refresh of \`catalogue/providers.json\` from crossplane-contrib's GitHub repositories and their ghcr.io images. See \`docs/catalogue.md\` for what this catalogue is, how it's built, and this project's \"label, don't hide\" policy for repositories with no resolvable image.
 
           Opened by \`.github/workflows/catalogue.yml\`; not reviewed by a person before being opened." \
-            --head "$branch"
+              --head "$branch")"
+            pr_num="${pr_url##*/}"
+          fi
+
+          close_superseded "$branch" "Superseded by #$pr_num."
