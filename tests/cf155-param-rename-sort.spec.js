@@ -45,12 +45,16 @@ test('CF-155: renaming a parameter preserves its row index while editing so next
   await enumInput.click()
   await enumInput.fill('eu-north-1,us-east-1,ap-south-1')
   await enumInput.press('Enter')
-  await page.waitForTimeout(400)
 
   // Verify enum was saved on awsRegion and providerName remains unchanged
+  await expect.poll(async () => {
+    const docRes = await request.get(ENGINE + '/api/blueprint')
+    const doc = await docRes.json()
+    return doc.spec.xrd.parameters.awsRegion?.enum
+  }).toEqual(['eu-north-1', 'us-east-1', 'ap-south-1'])
+
   const docRes = await request.get(ENGINE + '/api/blueprint')
   const doc = await docRes.json()
-  expect(doc.spec.xrd.parameters.awsRegion.enum).toEqual(['eu-north-1', 'us-east-1', 'ap-south-1'])
   expect(doc.spec.xrd.parameters.providerName.default || '').toBe('')
 })
 
