@@ -35,7 +35,7 @@ func (c *KindsCmd) Run(out io.Writer) error {
 		blueprintDir = filepath.Dir(c.Blueprint)
 	}
 
-	refs := AssembleProviders(store, b, nil, false)
+	refs := assembleInspectProviders(store, b)
 
 	idx, err := api.BuildIndex(store, refs, b, blueprintDir)
 	if err != nil {

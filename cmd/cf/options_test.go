@@ -235,7 +235,7 @@ current-context: test-ctx
 	})
 }
 
-func TestAssembleProvidersFallsBackToStoreListWhenSourcesEmpty(t *testing.T) {
+func TestAssembleProvidersExcludesCachedWhenSourcesEmpty(t *testing.T) {
 	dir := t.TempDir()
 	store := cache.New(filepath.Join(dir, "cache"))
 	refA := "example.org/provider-a:v1"
@@ -243,12 +243,10 @@ func TestAssembleProvidersFallsBackToStoreListWhenSourcesEmpty(t *testing.T) {
 	saveTestProvider(t, store, refA)
 	saveTestProvider(t, store, refB)
 
-	want := []string{refA, refB}
-
 	t.Run("NilBlueprint", func(t *testing.T) {
 		got := AssembleProviders(store, nil, nil, false)
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("AssembleProviders(nil) = %v, want %v", got, want)
+		if len(got) != 0 {
+			t.Errorf("AssembleProviders(nil) = %v, want empty", got)
 		}
 	})
 
@@ -259,8 +257,79 @@ func TestAssembleProvidersFallsBackToStoreListWhenSourcesEmpty(t *testing.T) {
 			},
 		}
 		got := AssembleProviders(store, bp, nil, false)
+		if len(got) != 0 {
+			t.Errorf("AssembleProviders(empty sources) = %v, want empty", got)
+		}
+	})
+}
+
+func TestAssembleInspectProvidersFallsBackToStoreListWhenSourcesEmpty(t *testing.T) {
+	dir := t.TempDir()
+	store := cache.New(filepath.Join(dir, "cache"))
+	refA := "example.org/provider-a:v1"
+	refB := "example.org/provider-b:v1"
+	saveTestProvider(t, store, refA)
+	saveTestProvider(t, store, refB)
+
+	want := []string{refA, refB}
+
+	t.Run("NilBlueprint", func(t *testing.T) {
+		got := assembleInspectProviders(store, nil)
 		if !reflect.DeepEqual(got, want) {
-			t.Errorf("AssembleProviders(empty sources) = %v, want %v", got, want)
+			t.Errorf("assembleInspectProviders(nil) = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("EmptySourcesInBlueprint", func(t *testing.T) {
+		bp := &blueprint.Blueprint{
+			Spec: blueprint.Spec{
+				Sources: []blueprint.Source{},
+			},
+		}
+		got := assembleInspectProviders(store, bp)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("assembleInspectProviders(empty sources) = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("DeclaredSourcesExcludeUndeclaredCache", func(t *testing.T) {
+		bp := &blueprint.Blueprint{
+			Spec: blueprint.Spec{
+				Sources: []blueprint.Source{
+					{Provider: refA},
+				},
+			},
+		}
+		got := assembleInspectProviders(store, bp)
+		wantDeclared := []string{refA}
+		if !reflect.DeepEqual(got, wantDeclared) {
+			t.Errorf("assembleInspectProviders(declared) = %v, want %v", got, wantDeclared)
+		}
+	})
+
+	t.Run("KindsAndFieldsInspectCachedProvidersOnBlankBlueprint", func(t *testing.T) {
+		seedDir, _, seedCacheDir := seed(t)
+		bpPath := filepath.Join(seedDir, "blank.cf.yaml")
+		if _, err := ensureBlueprint(bpPath); err != nil {
+			t.Fatalf("ensureBlueprint: %v", err)
+		}
+
+		var kindsOut bytes.Buffer
+		kCmd := &KindsCmd{CacheDir: seedCacheDir, Blueprint: bpPath}
+		if err := kCmd.Run(&kindsOut); err != nil {
+			t.Fatalf("KindsCmd.Run: %v", err)
+		}
+		if !strings.Contains(kindsOut.String(), "Queue") {
+			t.Errorf("KindsCmd output missing cached Queue:\n%s", kindsOut.String())
+		}
+
+		var fieldsOut bytes.Buffer
+		fCmd := &FieldsCmd{CacheDir: seedCacheDir, Blueprint: bpPath, Kind: "Queue"}
+		if err := fCmd.Run(&fieldsOut); err != nil {
+			t.Fatalf("FieldsCmd.Run: %v", err)
+		}
+		if !strings.Contains(fieldsOut.String(), "KIND:       Queue") {
+			t.Errorf("FieldsCmd output missing KIND: Queue:\n%s", fieldsOut.String())
 		}
 	})
 }

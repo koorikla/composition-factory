@@ -90,9 +90,11 @@ func TestBuildAPIOptionsSurvivesUncachedSource(t *testing.T) {
 	}
 }
 
-// TestBlankBlueprintRetainsCachedProvidersAcrossSaves verifies CF-345 from the CLI wiring:
-// when started with a blank blueprint and cached providers, saving the blueprint
-// (PUT /api/blueprint) does NOT discard the cached providers or their kinds.
+// TestBlankBlueprintRetainsCachedProvidersAcrossSaves verifies CF-472/CF-485
+// deferral semantics from the CLI wiring: when started with a blank blueprint
+// and cached providers, undeclared cached providers populate CachedProviders
+// (not Providers), and saving the blank blueprint (PUT /api/blueprint) keeps
+// them deferred rather than promoting them into /api/kinds or /api/providers.
 func TestBlankBlueprintRetainsCachedProvidersAcrossSaves(t *testing.T) {
 	dir, _, cacheDir := seed(t)
 	blankPath := filepath.Join(dir, "blank.cf.yaml")
@@ -105,6 +107,9 @@ func TestBlankBlueprintRetainsCachedProvidersAcrossSaves(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildAPIOptions: %v", err)
 	}
+	if len(o.Providers) != 0 {
+		t.Fatalf("expected Providers to be empty on blank start, got %v", o.Providers)
+	}
 	if len(o.CachedProviders) == 0 {
 		t.Fatalf("expected CachedProviders to be populated, got empty")
 	}
@@ -114,29 +119,46 @@ func TestBlankBlueprintRetainsCachedProvidersAcrossSaves(t *testing.T) {
 		t.Fatalf("api.New: %v", err)
 	}
 
-	// 1. Initial kinds should include the cached provider's kinds
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/kinds", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/kinds: %d", rec.Code)
-	}
-	var kindsResp struct{ Kinds []index.Kind }
-	if err := json.NewDecoder(rec.Body).Decode(&kindsResp); err != nil {
-		t.Fatalf("decode kinds: %v", err)
-	}
-	foundTestProviderKind := false
-	for _, k := range kindsResp.Kinds {
-		if k.Provider == "example.org/provider-test:v2" {
-			foundTestProviderKind = true
-			break
+	assertDeferred := func(phase string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/kinds", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/kinds (%s): %d", phase, rec.Code)
+		}
+		var kindsResp struct{ Kinds []index.Kind }
+		if err := json.NewDecoder(rec.Body).Decode(&kindsResp); err != nil {
+			t.Fatalf("decode kinds (%s): %v", phase, err)
+		}
+		for _, k := range kindsResp.Kinds {
+			if k.Provider != "k8s" {
+				t.Fatalf("%s: expected only native k8s kinds on blank blueprint, got %s from %s", phase, k.Kind, k.Provider)
+			}
+		}
+
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/providers", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/providers (%s): %d", phase, rec.Code)
+		}
+		var provsResp struct {
+			Providers []struct {
+				Ref string `json:"ref"`
+			} `json:"providers"`
+		}
+		if err := json.NewDecoder(rec.Body).Decode(&provsResp); err != nil {
+			t.Fatalf("decode providers (%s): %v", phase, err)
+		}
+		if len(provsResp.Providers) != 0 {
+			t.Fatalf("%s: expected /api/providers to be empty on blank blueprint, got %+v", phase, provsResp.Providers)
 		}
 	}
-	if !foundTestProviderKind {
-		t.Fatalf("expected example.org/provider-test:v2 kind in kinds, got %d kinds", len(kindsResp.Kinds))
-	}
+
+	// 1. Initial state on blank blueprint: undeclared cached provider is deferred
+	assertDeferred("startup")
 
 	// 2. Fetch current blueprint and PUT it back unchanged
-	rec = httptest.NewRecorder()
+	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/blueprint", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/blueprint: %d", rec.Code)
@@ -151,49 +173,6 @@ func TestBlankBlueprintRetainsCachedProvidersAcrossSaves(t *testing.T) {
 		t.Fatalf("PUT /api/blueprint: %d (%s)", rec.Code, rec.Body.String())
 	}
 
-	// 3. Kinds must STILL include the cached provider
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/kinds", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/kinds after save: %d", rec.Code)
-	}
-	var kindsRespAfter struct{ Kinds []index.Kind }
-	if err := json.NewDecoder(rec.Body).Decode(&kindsRespAfter); err != nil {
-		t.Fatalf("decode kinds after save: %v", err)
-	}
-	foundAfter := false
-	for _, k := range kindsRespAfter.Kinds {
-		if k.Provider == "example.org/provider-test:v2" {
-			foundAfter = true
-			break
-		}
-	}
-	if !foundAfter {
-		t.Fatalf("cached provider example.org/provider-test:v2 was dropped after PUT! got %d kinds", len(kindsRespAfter.Kinds))
-	}
-
-	// 4. /api/providers must STILL list the provider
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/providers", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/providers after save: %d", rec.Code)
-	}
-	var provsResp struct {
-		Providers []struct {
-			Ref string `json:"ref"`
-		} `json:"providers"`
-	}
-	if err := json.NewDecoder(rec.Body).Decode(&provsResp); err != nil {
-		t.Fatalf("decode providers: %v", err)
-	}
-	foundProv := false
-	for _, p := range provsResp.Providers {
-		if p.Ref == "example.org/provider-test:v2" {
-			foundProv = true
-			break
-		}
-	}
-	if !foundProv {
-		t.Fatalf("cached provider example.org/provider-test:v2 missing from /api/providers after save")
-	}
+	// 3. After save: undeclared cached provider remains deferred
+	assertDeferred("after save")
 }
