@@ -56,9 +56,250 @@ let needsFit = true;
 
 /* ---------- small helpers ---------- */
 
+const MAX_DISAMBIG_LABEL_LEN = 31;
+
 function shortPath(p) {
   const seg = String(p).split(".");
   return seg.length <= 2 ? p : "…" + seg.slice(-2).join(".");
+}
+
+function isSimilarSegment(a, b) {
+  if (!a || !b) return false;
+  return a === b || a.startsWith(b) || b.startsWith(a);
+}
+
+/**
+ * Fit a disambiguated port label within maxLen characters so it will not
+ * trigger horizontal CSS ellipsis clipping inside a resource card.
+ */
+function fitDisambiguatedLabel(prefix, lead, ctx, sep, tailSegs, maxLen) {
+  const tail = tailSegs.join(".");
+  const full = prefix + lead + ctx + sep + tail;
+  if (full.length <= maxLen) return full;
+
+  const overhead = prefix.length + lead.length + 1; // +1 for "…" joining ctx and tail
+  const availForCtx = maxLen - overhead - tail.length;
+  if (availForCtx >= 6) {
+    return prefix + lead + ctx.slice(0, availForCtx) + "…" + tail;
+  }
+
+  const ctxBudget = Math.min(ctx.length, 8);
+  const ctxPart = ctx.length > ctxBudget ? ctx.slice(0, ctxBudget) + "…" : ctx + sep;
+  const tailBudget = maxLen - prefix.length - lead.length - ctxPart.length;
+  if (tailBudget >= 6 && tailSegs.length === 2) {
+    const t0Budget = tailBudget - 2 - tailSegs[1].length; // "…." + lastSeg
+    if (t0Budget >= 3) {
+      return prefix + lead + ctxPart + tailSegs[0].slice(0, t0Budget) + "…." + tailSegs[1];
+    }
+  }
+  const keepTail = Math.max(4, maxLen - prefix.length - lead.length - ctxPart.length - 1);
+  return prefix + lead + ctxPart + "…" + tail.slice(-keepTail);
+}
+
+/**
+ * Pick the most specific preceding segment that distinguishes item idx from
+ * its colliding siblings in the same group.
+ */
+function pickDistinguishingSegment(groupSegs, idx) {
+  const mine = groupSegs[idx];
+  const others = groupSegs.filter(function (_, j) { return j !== idx; });
+
+  const otherClean = new Set();
+  others.forEach(function (o) {
+    o.clean.forEach(function (c) { otherClean.add(c.name); });
+  });
+  for (let i = mine.clean.length - 1; i >= 0; i--) {
+    const cand = mine.clean[i];
+    let conflict = false;
+    otherClean.forEach(function (on) {
+      if (isSimilarSegment(cand.name, on)) conflict = true;
+    });
+    if (!conflict) return cand;
+  }
+
+  // Retry keeping array indices (e.g. volumes[0] vs volumes[1])
+  const otherRaw = new Set();
+  others.forEach(function (o) {
+    o.rawPrefix.forEach(function (c) { otherRaw.add(c.name); });
+  });
+  for (let i = mine.rawPrefix.length - 1; i >= 0; i--) {
+    const cand = mine.rawPrefix[i];
+    if (!otherRaw.has(cand.name)) return cand;
+  }
+
+  if (mine.rawPrefix.length > 0) return mine.rawPrefix[mine.rawPrefix.length - 1];
+  if (mine.prefixSegs.length > 0) {
+    return { name: mine.prefixSegs[mine.prefixSegs.length - 1], rawIdx: mine.prefixSegs.length - 1 };
+  }
+  return null;
+}
+
+/**
+ * Compute unique, unclipped display labels for all path-based ports on a card.
+ * Non-colliding ports keep exact shortPath() formatting; colliding ports
+ * include distinguishing path context within MAX_DISAMBIG_LABEL_LEN.
+ */
+function computeCardPortLabels(inPaths, envKeys, annKeys, statusRows) {
+  /** @type {Array<{id:string, ns:string, rawPath:string, fullPath:string, prefix:string, isId:boolean}>} */
+  const items = [];
+  inPaths.forEach(function (p) {
+    items.push({ id: "in:" + p, ns: "in", rawPath: p, fullPath: p, prefix: "", isId: false });
+  });
+  envKeys.forEach(function (p) {
+    items.push({ id: "env:" + p, ns: "env", rawPath: p, fullPath: "env." + p, prefix: "env.", isId: false });
+  });
+  annKeys.forEach(function (k) {
+    items.push({ id: "ann:" + k, ns: "ann", rawPath: k, fullPath: k, prefix: "", isId: false });
+  });
+  statusRows.forEach(function (p) {
+    const isId = p === "atProvider.id" || p === "id";
+    items.push({
+      id: "status:" + p,
+      ns: "status",
+      rawPath: p.replace(/^atProvider\./, ""),
+      fullPath: p,
+      prefix: "",
+      isId: isId,
+    });
+  });
+
+  const labels = {};
+  const chosenIdxById = {};
+  items.forEach(function (it) {
+    labels[it.id] = it.isId ? "name / id" : (it.prefix + shortPath(it.rawPath));
+  });
+
+  const groups = {};
+  items.forEach(function (it) {
+    const l = labels[it.id];
+    if (!groups[l]) groups[l] = [];
+    groups[l].push(it);
+  });
+
+  Object.keys(groups).forEach(function (lbl) {
+    const group = groups[lbl];
+    if (group.length <= 1) return;
+
+    const groupSegs = group.map(function (it) {
+      const segs = String(it.rawPath).split(".");
+      const prefixSegs = segs.length > 2 ? segs.slice(0, -2) : [];
+      const clean = [];
+      const rawPrefix = [];
+      prefixSegs.forEach(function (s, idx) {
+        const cleaned = s.replace(/\[\d+\]$/, "");
+        if (cleaned && cleaned !== "spec") {
+          clean.push({ name: cleaned, rawIdx: idx });
+          rawPrefix.push({ name: s, rawIdx: idx });
+        }
+      });
+      return { raw: segs, prefixSegs: prefixSegs, clean: clean, rawPrefix: rawPrefix };
+    });
+
+    for (let i = 0; i < group.length; i++) {
+      const it = group[i];
+      if (it.isId) continue;
+      const info = groupSegs[i];
+      const segs = info.raw;
+      if (segs.length <= 2) {
+        if (it.fullPath !== it.rawPath && it.fullPath.length <= MAX_DISAMBIG_LABEL_LEN) {
+          labels[it.id] = it.prefix + it.fullPath;
+        }
+        continue;
+      }
+      const tailSegs = segs.slice(-2);
+      const chosen = pickDistinguishingSegment(groupSegs, i);
+      if (chosen) {
+        chosenIdxById[it.id] = chosen.rawIdx;
+        const lead = chosen.rawIdx === 0 ? "" : "…";
+        const sep = chosen.rawIdx === segs.length - 3 ? "." : "…";
+        labels[it.id] = fitDisambiguatedLabel(it.prefix, lead, chosen.name, sep, tailSegs, MAX_DISAMBIG_LABEL_LEN);
+      } else {
+        const idx = segs.length - 3;
+        chosenIdxById[it.id] = idx;
+        const prefixSeg = segs[idx];
+        const lead = segs.length === 3 ? "" : "…";
+        labels[it.id] = fitDisambiguatedLabel(it.prefix, lead, prefixSeg, ".", tailSegs, MAX_DISAMBIG_LABEL_LEN);
+      }
+    }
+  });
+
+  // Final uniqueness pass: resolve any residual collision caused by truncation or cross-section overlap
+  const residualGroups = {};
+  items.forEach(function (it) {
+    const l = labels[it.id];
+    if (!residualGroups[l]) residualGroups[l] = [];
+    residualGroups[l].push(it);
+  });
+  const used = new Set(items.map(function (it) { return labels[it.id]; }));
+
+  Object.keys(residualGroups).forEach(function (lbl) {
+    const peers = residualGroups[lbl];
+    if (peers.length <= 1) return;
+
+    peers.forEach(function (it) {
+      if (it.isId) return;
+      const others = peers.filter(function (o) { return o !== it; });
+      const segs = String(it.rawPath).split(".");
+      let resolved = null;
+
+      if (segs.length > 2) {
+        const tailSegs = segs.slice(-2);
+        const preferredIdx = chosenIdxById[it.id];
+        const order = [];
+        if (preferredIdx !== undefined) order.push(preferredIdx);
+        for (let i = segs.length - 3; i >= 0; i--) {
+          if (i !== preferredIdx) order.push(i);
+        }
+
+        for (let oi = 0; oi < order.length && !resolved; oi++) {
+          const idx = order[oi];
+          const seg = segs[idx];
+          if (seg === "spec" && oi < order.length - 1) continue;
+          const lead = idx === 0 ? "" : "…";
+          const sep = idx === segs.length - 3 ? "." : "…";
+          // Find where this segment differs from peers' segments so truncation keeps the difference
+          let diffPos = 0;
+          others.forEach(function (p) {
+            const pSegs = String(p.rawPath).split(".");
+            for (let j = 0; j < pSegs.length - 2; j++) {
+              let k = 0;
+              while (k < seg.length && k < pSegs[j].length && seg[k] === pSegs[j][k]) k++;
+              if (k > diffPos && k < Math.max(seg.length, pSegs[j].length)) diffPos = k;
+            }
+          });
+          const windowSeg = diffPos > 4 ? "…" + seg.slice(Math.max(0, diffPos - 4)) : seg;
+          const effLead = windowSeg.startsWith("…") ? "" : lead;
+          const cand = fitDisambiguatedLabel(it.prefix, effLead, windowSeg, sep, tailSegs, MAX_DISAMBIG_LABEL_LEN);
+          if (!used.has(cand)) resolved = cand;
+        }
+      }
+
+      if (!resolved && it.ns !== "in" && !it.prefix) {
+        const nsPref = it.ns === "status" ? "out." : (it.ns + ".");
+        const cand = nsPref + labels[it.id];
+        if (cand.length <= MAX_DISAMBIG_LABEL_LEN && !used.has(cand)) resolved = cand;
+      }
+
+      if (!resolved) {
+        for (let n = 1; n <= items.length; n++) {
+          const suffix = "#" + n;
+          const base = labels[it.id].slice(0, MAX_DISAMBIG_LABEL_LEN - suffix.length);
+          const cand = base + suffix;
+          if (!used.has(cand)) {
+            resolved = cand;
+            break;
+          }
+        }
+      }
+
+      if (resolved) {
+        used.add(resolved);
+        labels[it.id] = resolved;
+      }
+    });
+  });
+
+  return labels;
 }
 
 function doc() { return S.state.doc; }
@@ -256,7 +497,48 @@ function resourceCardHTML(d, r, sel) {
     return sf && (sf.depth !== undefined ? sf.depth <= 1 : (p.split(".").length <= 2));
   }).sort() : [];
 
-  paths.concat(extra).forEach(function (p) {
+  const inPaths = paths.concat(extra);
+
+  // Configured envelope fields (e.g. writeConnectionSecretToRef.name)
+  const envFields = r.envelope || {};
+  const envKeys = Object.keys(envFields).filter(function (p) { return formOf(envFields[p]); }).sort();
+
+  // Annotations: authored metadata entries render as rows (wire dots teal
+  // when wired from status, xrd-blue from params)
+  const anns = r.annotations || {};
+  const annKeys = Object.keys(anns).sort();
+
+  // Status outputs: wired paths always, plus the top atProvider leaves from
+  // the schema — displayed like inputs so "object depends on object" is
+  // visible before any wire exists.
+  const outStatusWires = listWires(d).filter(function (w) {
+    return w.kind === "status" && w.srcResource === r.name && isValidStatusPath(w.srcPath);
+  });
+  const seenStatus = {};
+  const statusRows = [];
+  outStatusWires.forEach(function (w) {
+    if (seenStatus[w.srcPath]) return;
+    seenStatus[w.srcPath] = true;
+    statusRows.push(w.srcPath);
+  });
+  const schemaLeaves = (statusLeavesFor(meta) || []).filter(isValidStatusPath);
+  // Ensure atProvider.id or id is offered as a primary output row for resource linking when present in schema
+  const idPath = schemaLeaves.find(function (p) { return p === "atProvider.id" || p === "id"; });
+  if (idPath && !seenStatus[idPath] && isValidStatusPath(idPath)) {
+    seenStatus[idPath] = true;
+    statusRows.unshift(idPath);
+  }
+  for (let si = 0; si < schemaLeaves.length && statusRows.length < STATUS_ROWS_SHOWN + Object.keys(seenStatus).length; si++) {
+    const p = schemaLeaves[si];
+    if (seenStatus[p] || !isValidStatusPath(p)) continue;
+    seenStatus[p] = true;
+    statusRows.push(p);
+    if (statusRows.length >= STATUS_ROWS_SHOWN && si >= STATUS_ROWS_SHOWN) break;
+  }
+
+  const portLabels = computeCardPortLabels(inPaths, envKeys, annKeys, statusRows);
+
+  inPaths.forEach(function (p) {
     const f = fields[p] || null;
     const form = formOf(f);
     const sf = schema ? schema.byPath[p] : null;
@@ -300,14 +582,11 @@ function resourceCardHTML(d, r, sel) {
       warn: optWarn ? "Optional parameter wired to required field: render will omit if missing" : null,
       cls: optWarn ? "port-opt-warn" : "",
       ty: sf ? sf.type : "",
-      label: shortPath(p),
+      label: portLabels["in:" + p] || shortPath(p),
       title: title,
     });
   });
 
-  // Configured envelope fields (e.g. writeConnectionSecretToRef.name)
-  const envFields = r.envelope || {};
-  const envKeys = Object.keys(envFields).filter(function (p) { return formOf(envFields[p]); }).sort();
   envKeys.forEach(function (p) {
     const f = envFields[p];
     const parsed = f && f.from ? parseFrom(f.from) : null;
@@ -336,15 +615,11 @@ function resourceCardHTML(d, r, sel) {
       dotColor: dot,
       req: false,
       ty: "env",
-      label: "env." + shortPath(p),
+      label: portLabels["env:" + p] || ("env." + shortPath(p)),
       title: title,
     });
   });
 
-  // Annotations: authored metadata entries render as rows (wire dots teal
-  // when wired from status, xrd-blue from params)
-  const anns = r.annotations || {};
-  const annKeys = Object.keys(anns).sort();
   if (annKeys.length) {
     h += '<div class="node-grp">annotations</div>';
     annKeys.forEach(function (k) {
@@ -368,39 +643,12 @@ function resourceCardHTML(d, r, sel) {
         dotColor: wired && f.from.indexOf("resources.") === 0 ? "var(--wire-status)" : (wired && f.from.indexOf("env.") === 0 ? "var(--shared)" : "var(--wire-xrd)"),
         req: false,
         ty: wired ? "" : (f && f.raw !== undefined && f.raw !== "" ? "raw" : "value"),
-        label: shortPath(k),
+        label: portLabels["ann:" + k] || shortPath(k),
         title: title,
       });
     });
   }
 
-  // Status outputs: wired paths always, plus the top atProvider leaves from
-  // the schema — displayed like inputs so "object depends on object" is
-  // visible before any wire exists.
-  const outStatusWires = listWires(d).filter(function (w) {
-    return w.kind === "status" && w.srcResource === r.name && isValidStatusPath(w.srcPath);
-  });
-  const seenStatus = {};
-  const statusRows = [];
-  outStatusWires.forEach(function (w) {
-    if (seenStatus[w.srcPath]) return;
-    seenStatus[w.srcPath] = true;
-    statusRows.push(w.srcPath);
-  });
-  const schemaLeaves = (statusLeavesFor(meta) || []).filter(isValidStatusPath);
-  // Ensure atProvider.id or id is offered as a primary output row for resource linking when present in schema
-  const idPath = schemaLeaves.find(function (p) { return p === "atProvider.id" || p === "id"; });
-  if (idPath && !seenStatus[idPath] && isValidStatusPath(idPath)) {
-    seenStatus[idPath] = true;
-    statusRows.unshift(idPath);
-  }
-  for (let si = 0; si < schemaLeaves.length && statusRows.length < STATUS_ROWS_SHOWN + Object.keys(seenStatus).length; si++) {
-    const p = schemaLeaves[si];
-    if (seenStatus[p] || !isValidStatusPath(p)) continue;
-    seenStatus[p] = true;
-    statusRows.push(p);
-    if (statusRows.length >= STATUS_ROWS_SHOWN && si >= STATUS_ROWS_SHOWN) break;
-  }
   if (statusRows.length) {
     h += '<div class="node-grp" style="color:var(--wire-status);text-align:right">outputs</div>';
     statusRows.forEach(function (p) {
@@ -420,7 +668,7 @@ function resourceCardHTML(d, r, sel) {
         cls: "status",
         // outputs read right-aligned and short: the atProvider prefix is
         // noise at a glance, the full path lives in the title
-        label: isId ? "name / id" : shortPath(p.replace(/^atProvider\./, "")),
+        label: portLabels["status:" + p] || (isId ? "name / id" : shortPath(p.replace(/^atProvider\./, ""))),
         title: title,
       });
     });
