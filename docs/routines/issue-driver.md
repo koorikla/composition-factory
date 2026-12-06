@@ -280,18 +280,31 @@ cannot pass yet.
 
 **Not resumed** — leave it parked and list it in the shift report:
 
-- a `parked` issue whose newest park comment gives the reason `finding` (the subagent
-  found the brief or the issue wrong; running it again gets the same answer);
-- one with **three or more strikes**. A strike is a trusted `parked — ` comment *or* a
-  trusted `taking — … · takeover of <driver>` claim: a takeover means a shift ran out on
-  the issue and left it, which costs the same 90 minutes a park does, and counting only
-  parks let an issue cycle through takeover after takeover forever.
+- a `parked` issue whose newest trusted `parked — ` comment **since the newest trusted
+  `brief — ` comment** (or overall when no `brief — ` comment exists) gives the reason
+  `finding` (the subagent found the brief or the issue wrong; running it again gets the
+  same answer);
+- one with **three or more strikes since the newest trusted `brief — ` comment** (or
+  overall when no `brief — ` comment exists). A strike is a trusted `parked — ` comment
+  *or* a trusted `taking — … · takeover of <driver>` claim: a takeover means a shift ran
+  out on the issue and left it, which costs the same 90 minutes a park does, and counting
+  only parks let an issue cycle through takeover after takeover forever.
+
+A fresh trusted `brief — ` comment resets the strike counter and supersedes earlier
+`finding`, `reverted`, and `parked — ` outcomes. If a `parked` issue has a trusted
+`brief — ` comment newer than its newest trusted `taking —` and `parked — ` comments
+(for example, a re-brief whose `parked` label was not removed yet), it has `0` post-brief
+strikes and is claimed as a **re-briefed** fresh start in §3–§4 rather than skipped.
 
 ```sh
 gh issue view <n> --json comments --jq '
-  def trusted: (.authorAssociation // "OWNER") | IN("OWNER", "MEMBER", "COLLABORATOR");
-  [.comments[] | select(trusted) | (.body // "") | (split("\n")[0] // "")
-   | select(startswith("parked — ") or (startswith("taking —") and contains(" · takeover of ")))] | length'
+  def trusted: .authorAssociation as $a
+    | $a == null or $a == "OWNER" or $a == "MEMBER" or $a == "COLLABORATOR";
+  [.comments[] | select(trusted) | (.body // "") | (split("\n")[0] // "") | sub("\r$"; "")] as $c
+  | ([$c | to_entries[] | select(.value | startswith("brief — ")) | .key] | last // -1) as $b
+  | $c[$b + 1:] as $post
+  | {strikes: ([$post[] | select(startswith("parked — ") or (startswith("taking —") and contains(" · takeover of ")))] | length),
+     finding: (([$post[] | select(startswith("parked — "))] | last // "") | test("^parked — \\S+ · finding(\\s|$)"))}'
 ```
 
 ## 3. Claiming
@@ -302,16 +315,26 @@ Only through `claim.sh`, from your driver worktree:
 scripts/driver/claim.sh <issue> <branch> <driver-id> <file>…
 ```
 
-- **branch** — for a new claim, `CF-NNN-<slug>` from the issue title (`land.sh` lands only a
-  branch that starts `CF-<digits>`). For a resume or takeover, the `branch` column of the
-  issue-state table when `git rev-parse --verify --quiet refs/remotes/origin/<branch>` finds
-  it on origin; otherwise a fresh `CF-NNN-<slug>`.
-- **files** — the brief's **May write** table when the issue is `brief-ready`
-  (`git show origin/main:docs/tasks/CF-NNN-<slug>.md`); otherwise the file paths named in the
-  issue body plus the test file the subagent will add, named as you expect it. For a resume
-  or takeover, add the previous claim's `files:` and every file the branch changed:
-  `git diff --name-only origin/main...origin/<branch>`. Paths are relative to the repository
-  root and compared as exact strings; none may start with `-` or contain whitespace.
+- **re-briefed vs. resume/takeover** — an issue (`open` or `parked`) is **re-briefed**
+  when its newest trusted `brief — ` comment is newer than any prior trusted `taking —`,
+  `handover — `, and `parked — ` comments. Treat a re-briefed issue as a **new claim** (fresh branch from
+  `origin/main` and fresh `files:` from the new brief), never as a resume of the obsolete
+  pre-brief branch.
+- **branch** — for a new claim (including a re-briefed issue), `CF-NNN-<slug>` from the
+  issue title (`land.sh` lands only a branch that starts `CF-<digits>`). For a resume or
+  takeover (no trusted `brief — ` comment newer than the prior `taking —` /
+  `handover — ` / `parked — `),
+  the `branch` column of the issue-state table when
+  `git rev-parse --verify --quiet refs/remotes/origin/<branch>` finds it on origin;
+  otherwise a fresh `CF-NNN-<slug>`.
+- **files** — the brief's **May write** table when the issue is `brief-ready` (from the
+  newest trusted `brief — ` comment, or `git show origin/main:docs/tasks/CF-NNN-<slug>.md`
+  for an older file-based brief); otherwise the file paths named in the issue body plus the
+  test file the subagent will add, named as you expect it. For a resume or takeover (never
+  for a re-briefed issue), add the previous claim's `files:` and every file the branch
+  changed: `git diff --name-only origin/main...origin/<branch>`. Paths are relative to the
+  repository root and compared as exact strings; none may start with `-` or contain
+  whitespace.
 
   **Expand anything that is not one exact path before you pass it.** `claim.sh` compares
   strings: it does not know that `internal/emit/` contains `composition.go`, and it does
@@ -352,6 +375,27 @@ issue's `updatedAt` + 120 min, and any comment — an outsider's included — mo
 Such an issue can answer `TAKEN legacy until …` indefinitely. Leave it, and list it in the
 shift report.
 
+**Reset stale remote branches on a re-briefed issue after `CLAIMED` (before dispatch).**
+The refiner tries to delete stale pre-brief remote branches when un-parking, but its cloud
+environment may deny remote branch deletion. Once `claim.sh` returns `CLAIMED` (so only
+you hold the issue), if a trusted `brief — ` comment is newer than the prior trusted
+`taking —`, `handover — `, or `parked — ` comments that preceded your claim, check `<branch>` and any
+distinct `CF-<digits>-*` branch named in those pre-brief comments:
+
+```sh
+sha="$(git ls-remote --heads origin "$b" | awk '{print $1}')"
+if [ -n "$sha" ]; then
+  git push --force-with-lease="refs/heads/$b:$sha" origin --delete "$b"
+fi
+```
+
+If deleting `origin/<branch>` (the branch you just claimed) fails and
+`git ls-remote --heads origin "$branch"` still shows it on `origin`, do **not** dispatch a
+subagent onto obsolete commits: park the issue with
+`parked — <branch> · stale-branch-delete-failed` and
+`gh issue edit <n> --add-label parked --remove-label in-progress`, and note it in your
+shift report.
+
 ## 4. Dispatch
 
 One subagent per claimed issue. **The subagent creates its own worktree** — the contract's
@@ -378,11 +422,12 @@ gh issue view <n> --json comments --jq '[.comments[] | (.body // "") | (split("\
 ```
 
 Below the five lines, paste the issue body verbatim, so the subagent does not need to
-fetch it; for a resume or takeover, also the newest handover or park comment, verbatim.
-Without a brief,
-line 1 ends `Brief: none — the issue body below is the task.`, and the subagent writes the
-acceptance test **first** from the issue's repro and contract, watches it fail, and only
-then implements; the contract's §3 applies unchanged.
+fetch it; when the newest brief is a `brief — CF-NNN` comment, paste that brief comment
+verbatim too. For a resume or takeover (never for a re-briefed fresh start), also paste the
+newest handover or park comment, verbatim. Without a brief, line 1 ends
+`Brief: none — the issue body below is the task.`, and the subagent writes the acceptance
+test **first** from the issue's repro and contract, watches it fail, and only then
+implements; the contract's §3 applies unchanged.
 
 If your platform has skills, give each subagent the two repository documents above as its
 skill content. Add no rules of your own: a rule that lives only in a prompt is lost next
@@ -607,7 +652,9 @@ File what handovers noticed and did not fix as issues per
   other than `CF_LOCK_TIMEOUT_SEC=5` on the `land.sh` call of §5.
 - Read `main`'s CI to decide anything. `land.sh` decides; you act on its result line.
 - Edit or delete another driver's worktree, branch or claim, or kill a process holding a
-  gate slot. Reclaiming dead ones is `docs/routines/janitor.md`'s job.
+  gate slot. Reclaiming dead ones is `docs/routines/janitor.md`'s job. (The one branch
+  deletion a driver performs is deleting stale pre-brief `CF-*` remote branches of a
+  re-briefed issue **after** `claim.sh` returns `CLAIMED`, §3.)
 - Check out, commit, rebase or merge in the shared checkout.
 - Work on more than one issue in one branch.
 - Close an issue without `LANDED` from `land.sh`, or without a guarding test.

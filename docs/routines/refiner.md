@@ -15,9 +15,11 @@ the built-in GitHub connector.
 
 **You never claim, never dispatch, never land, never push `main`, and never write
 implementation code.** You do not add `in-progress`, `handed-back` or `parked`; you do not
-call `scripts/driver/claim.sh` or `scripts/driver/land.sh`; the only labels you touch are
-`brief-ready` on an issue you briefed and nothing else. A driver that finds a
-half-finished brief dispatches against it, so an unfinished brief is worse than none.
+call `scripts/driver/claim.sh` or `scripts/driver/land.sh`. On an issue you just briefed,
+you add `brief-ready` and — when re-briefing a `parked` issue — remove `parked` and delete
+any stale pre-brief remote topic branch (`CF-*`) if the cloud environment allows it. A
+driver that finds a half-finished brief dispatches against it, so an unfinished brief is
+worse than none.
 
 Read first: `.claude/skills/backlog-authoring/SKILL.md`, its `brief-template.md`, and
 `docs/task-execution-contract.md` (the document your brief's reader is bound by).
@@ -39,8 +41,15 @@ exactly as you found it, so the next run picks it up unchanged. A brief posted a
 ## 1. Pick the candidates
 
 Up to four open issues, ranked `severity:P1` before `severity:P2`, `verified` before
-not, lowest number first — with no brief comment, and carrying none of `in-progress`,
-`handed-back` or `parked` (an issue in a driver's hands is not yours to re-scope).
+not, unbriefed before deadlocked `parked`, lowest number first — carrying neither
+`in-progress` nor `handed-back`, and either:
+
+- **unbriefed and not `parked`** (no `brief-ready` label and no trusted `brief — ` comment), or
+- **deadlocked `parked`** (drivers permanently skip it: since its newest trusted
+  `brief — ` comment — or across all comments when none exists — either its newest
+  trusted `parked — ` comment has reason `finding` or it has `>= 3` strikes). A resumable
+  `parked` issue (`< 3` strikes and not `finding` since its newest brief) stays in the
+  driver resume queue and is not yours to re-scope.
 
 **List without `--label` and filter in `jq`.** `gh issue list --label` goes through
 GitHub's search index, which lags behind a label change by seconds to minutes; a claim a
@@ -49,15 +58,30 @@ being worked:
 
 ```sh
 gh issue list --state open --limit 500 --json number,title,labels,comments --jq '
+  def trusted: .authorAssociation as $a
+    | $a == null or $a == "OWNER" or $a == "MEMBER" or $a == "COLLABORATOR";
   def has($l): any(.labels[]?; .name == $l);
+  def after_brief:
+    [.comments[]? | select(trusted) | (.body // "") | (split("\n")[0] // "") | sub("\r$"; "")] as $c
+    | ([$c | to_entries[] | select(.value | startswith("brief — ")) | .key] | last // -1) as $b
+    | $c[$b + 1:];
+  def deadlocked:
+    after_brief as $post
+    | (([$post[] | select(startswith("parked — "))] | last // "") | test("^parked — \\S+ · finding(\\s|$)"))
+      or ([$post[] | select(startswith("parked — ") or (startswith("taking —") and contains(" · takeover of ")))] | length >= 3);
   [ .[]
     | select(has("severity:P1") or has("severity:P2"))
-    | select((has("in-progress") or has("handed-back") or has("parked") or has("brief-ready")) | not)
-    | select([.comments[]? | select((.body // "") | startswith("brief — "))] | length == 0)
+    | select((has("in-progress") or has("handed-back")) | not)
+    | select(
+        (has("parked") and deadlocked)
+        or (((has("parked") or has("brief-ready")) | not)
+            and ([.comments[]? | select(trusted) | select((.body // "") | startswith("brief — "))] | length == 0))
+      )
     | {number, title,
        sev: ([.labels[].name | select(startswith("severity:"))] | first // "-"),
-       verified: has("verified")} ]
-  | sort_by(.sev, (if .verified then 0 else 1 end), .number) | .[0:4]'
+       verified: has("verified"),
+       parked: has("parked")} ]
+  | sort_by(.sev, (if .verified then 0 else 1 end), (if .parked then 1 else 0 end), .number) | .[0:4]'
 ```
 
 `sort_by(.sev, …)` works because `severity:P1` sorts before `severity:P2` as a string.
@@ -170,16 +194,41 @@ For a task with no automated oracle, the section reads
 exact commands whose output a reviewer compares against the prose. Never invent a test to
 satisfy the template.
 
-Then, and only then:
+Then, and only then, re-read `gh issue view <n> --json labels,comments` before editing
+labels or remote branches. If `in-progress` or `handed-back` appeared while you worked,
+stop without editing labels or branches and note it in your report. Otherwise:
 
-```sh
-gh issue edit <n> --add-label brief-ready
-```
+- **Unparked issue** (no `parked` label):
+  ```sh
+  gh issue edit <n> --add-label brief-ready
+  ```
+- **Re-briefed `parked` issue** (has `parked` label, whether picked in §1 or re-briefed
+  explicitly):
+  1. Remove `parked` and ensure `brief-ready` is set (`gh` fails if asked to remove an
+     absent label, and `--add-label brief-ready` is safe when not yet present):
+     ```sh
+     gh issue edit <n> --add-label brief-ready --remove-label parked
+     ```
+  2. Collect every branch name matching `^CF-[0-9]+-` from trusted `taking — <branch>`,
+     `handover — <branch>`, and `parked — <branch>` comments predating this brief. For each
+     one still present on `origin`
+     (`sha="$(git ls-remote --heads origin "$branch" | awk '{print $1}')"`), try to delete it
+     with an explicit lease so a concurrent push cannot be clobbered:
+     ```sh
+     git push --force-with-lease="refs/heads/$branch:$sha" origin --delete "$branch"
+     ```
+  3. Post one short `un-parked —` comment naming the action for the audit trail (if
+     deletion succeeded:
+     `un-parked — stale origin/<branch> (<short sha>) deleted; start fresh from origin/main`;
+     if no remote branch existed:
+     `un-parked — no stale remote branch; start fresh from origin/main`;
+     if the cloud environment denied remote deletion:
+     `un-parked — stale origin/<branch> (<short sha>) remains for driver reset; start fresh from origin/main`).
 
 ## 4. This cloud environment
 
-Three things are missing here that are present on the driver machine. None of them is a
-finding, and a brief must not be written as though one were:
+Four things can differ here from the driver machine. None of them is a finding, and a
+brief must not be written as though one were:
 
 - **Docker is absent.** `cf validate` reads "unavailable" and `make test-docker` cannot
   run (CF-093). An acceptance test that needs Docker cannot be proven failing here — so do
@@ -192,6 +241,10 @@ finding, and a brief must not be written as though one were:
   before you call any gate red.
 - **Playwright cannot install browsers.** Use the preinstalled Chromium under
   `/opt/pw-browsers/` via `executablePath`; `npx playwright install` fails.
+- **Remote topic branch deletion may be denied.** If `git push --delete` of a stale
+  `CF-*` branch is rejected by the cloud environment, leave the branch, note it in the
+  `un-parked —` comment and in §5's report, and continue — the driver deletes it before
+  dispatch (`docs/routines/issue-driver.md` §3).
 
 ## 5. Report
 
@@ -199,20 +252,25 @@ Your final message, and nothing committed:
 
 ```
 refine report — <YYYY-MM-DDTHH:MMZ>
-briefed: #<n> CF-NNN, … | none
+briefed: #<n> CF-NNN [(un-parked; origin/<branch> deleted | reset left to driver)], … | none
 non-findings closed: #<n>, … | none
 started but unfinished (left untouched): #<n>, … | none
-blocked by environment: #<n> <which of the three>, … | none
+blocked by environment: #<n> <which of the four>, … | none
 worktrees git would not remove: <path>, … | none
 ```
 
 ## What you never do
 
-- Claim, dispatch, land, or push anything — `main`, a topic branch, or a PR.
-- Add or remove `in-progress`, `handed-back`, `parked` or `verified`.
+- Claim, dispatch, land, or push commits — `main`, a new topic branch, or a PR (the only
+  remote write allowed is `--force-with-lease` deletion of a stale pre-brief `CF-*`
+  branch on a `parked` issue you just re-briefed).
+- Add `in-progress`, `handed-back`, `parked` or `verified`, or remove any label other than
+  `parked` on an issue you just re-briefed.
 - Add `brief-ready` to an issue whose brief does not contain a failing run of its
   acceptance test.
 - Write implementation code, in the brief or anywhere else.
-- Touch an issue a driver holds, or an issue another refiner run already briefed.
+- Touch an issue a driver holds (`in-progress`, `handed-back`, or a resumable `parked`
+  issue with `< 3` strikes and no `finding` since its newest brief), or an open non-parked
+  issue another refiner run already briefed.
 - Create a file under `docs/tasks/`.
 - Reopen or re-file something already closed as a non-finding.

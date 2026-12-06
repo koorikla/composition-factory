@@ -40,11 +40,25 @@ that tree is dirty, and otherwise leave it exactly as you found it and say so in
 handover. Do not carry on editing outside your worktree, and do not try to "finish
 cleanly" there first — you are in someone else's tree and they are still working in it.
 
-**Resuming a pushed branch.** When your issue was parked or taken over, the branch in
-your prompt already exists on origin (`git rev-parse --verify --quiet
-refs/remotes/origin/<branch>` prints a sha after the fetch). Start from it, in a path and
-local branch suffixed with your driver id, because the earlier worktree and local branch
-may still exist and belong to someone else:
+**Resuming a pushed branch vs. starting fresh after a re-brief.** When
+`git rev-parse --verify --quiet refs/remotes/origin/<branch>` prints a sha after
+`git fetch origin`, check the issue's comments (`gh issue view <n> --json comments`) before
+branching from `origin/<branch>`:
+
+- **Re-briefed issue (start from `origin/main`, never from `origin/<branch>`).** If there
+  is a trusted `brief — ` comment (by an `OWNER`, `MEMBER`, `COLLABORATOR`, or missing
+  `authorAssociation`) newer than any prior trusted `taking —`, `handover — `, or
+  `parked — ` comment (excluding your own `Your claim:` line), `origin/<branch>` is an
+  obsolete pre-brief branch — it may contain reverted or discarded commits. Do **not**
+  branch from it. Record `stale_sha` (`git rev-parse --verify --quiet
+  refs/remotes/origin/<branch>`), create your worktree from **`origin/main`** (using the
+  suffixed path and local branch below if `CF-NNN` or `<branch>` already exists locally),
+  and reset the remote branch on your first green push with
+  `--force-with-lease=refs/heads/<branch>:<stale_sha>` (§6).
+- **Genuine resume or takeover.** Otherwise (the issue was parked or taken over without a
+  newer `brief — ` comment), start from `origin/<branch>` in a path and local branch
+  suffixed with your driver id, because the earlier worktree and local branch may still
+  exist and belong to someone else:
 
 ```sh
 git worktree add "$ROOT/.worktrees/CF-041-<driver-id>" -b CF-041-preview-depth-<driver-id> origin/CF-041-preview-depth
@@ -176,10 +190,13 @@ tasks in one branch is how a revert becomes impossible.
   ```
 
   For a resumed branch, the sha you started from counts as the sha you last pushed. After a
-  rebase — and only then — force with an explicit lease on that sha:
+  rebase — or on your first green push after branching from `origin/main` on a re-briefed
+  issue where a stale `origin/<branch>` still sat at `<stale_sha>` (§1) — and only in
+  those two cases, force with an explicit lease on `<sha you last pushed>` (or
+  `<stale_sha>` on that first push, then record `git rev-parse HEAD` as your pushed sha):
 
   ```sh
-  git push --force-with-lease=refs/heads/<branch>:<sha you last pushed> origin HEAD:refs/heads/<branch>
+  git push --force-with-lease=refs/heads/<branch>:<sha you last pushed or stale_sha> origin HEAD:refs/heads/<branch>
   ```
 
   The explicit sha matters: remote-tracking refs are shared by every worktree of the clone,
