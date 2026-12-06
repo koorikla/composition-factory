@@ -260,10 +260,10 @@ svg.wires path.wire-selected{stroke-width:3.75;stroke:var(--warn, #f59e0b) !impo
   font-family:var(--cond);font-size:9px;font-weight:600;letter-spacing:.05em;text-transform:uppercase}
 .pill.cond{background:var(--wire-ref-soft);color:var(--warn)}
 .pill.ready{background:var(--wire-status-soft);color:var(--ok)}
-.fan{position:absolute;right:-7px;top:50%;transform:translateY(-50%);
-  background:var(--shared);color:#fff;border-radius:7px;height:13px;min-width:19px;
-  display:grid;place-items:center;font-family:var(--mono);font-size:9px;padding:0 3px;
-  border:1.5px solid var(--surface)}
+.fan{background:var(--shared);color:#fff;border-radius:7px;height:13px;min-width:19px;
+  display:inline-grid;place-items:center;font-family:var(--mono);font-size:9px;padding:0 3px;
+  border:1.5px solid var(--surface);flex:0 0 auto}
+.port .fan{position:absolute;right:-7px;top:50%;transform:translateY(-50%)}
 @media (prefers-color-scheme:dark){
   :root:not([data-theme="light"]) .fan{color:var(--ground)}
 }
