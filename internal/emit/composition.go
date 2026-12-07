@@ -628,6 +628,31 @@ func templateCallRHS(name, resource, field string) string {
 		name, resource, field, templateFieldNindent)
 }
 
+var goLoopIndexVarRE = regexp.MustCompile(`(?:^|[^a-zA-Z0-9_$])\$i\b`)
+
+// goTemplateHasLoopIndex reports whether a Go-template string already
+// references the loop index variable $i inside a {{ ... }} action.
+func goTemplateHasLoopIndex(s string) bool {
+	for {
+		start := strings.Index(s, "{{")
+		if start < 0 {
+			return false
+		}
+		s = s[start+2:]
+		end := strings.Index(s, "}}")
+		action := s
+		if end >= 0 {
+			action = s[:end]
+			s = s[end+2:]
+		} else {
+			s = ""
+		}
+		if goLoopIndexVarRE.MatchString(action) {
+			return true
+		}
+	}
+}
+
 // goLoopedMetaName formats a custom metadata.name expression incorporating the
 // loop index $i when emitting a looped resource (CF-301).
 func goLoopedMetaName(metaName *forProviderField) string {
@@ -644,13 +669,10 @@ func goLoopedMetaName(metaName *forProviderField) string {
 	if metaName.structured.kind == rhsLiteral {
 		return fmt.Sprintf(`{{ printf "%%s-%%d" %s $i }}`, strconv.Quote(metaName.structured.value))
 	}
-	if metaName.structured.kind == rhsRaw {
-		if strings.Contains(metaName.rhs, "{{") {
-			return fmt.Sprintf("%s-{{ $i }}", metaName.rhs)
-		}
-		return fmt.Sprintf(`{{ printf "%%s-%%d" %s $i }}`, strconv.Quote(metaName.rhs))
-	}
 	if strings.Contains(metaName.rhs, "{{") {
+		if goTemplateHasLoopIndex(metaName.rhs) {
+			return metaName.rhs
+		}
 		return fmt.Sprintf("%s-{{ $i }}", metaName.rhs)
 	}
 	return fmt.Sprintf(`{{ printf "%%s-%%d" %s $i }}`, strconv.Quote(metaName.rhs))
