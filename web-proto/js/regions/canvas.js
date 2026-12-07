@@ -764,8 +764,8 @@ const autoPlaced = new Set(); // cards the layout owns until the user drags them
 if (typeof window !== "undefined") window._canvasAutoPlaced = autoPlaced;
 let lastLayoutSig = "";       // measured-size signature; re-lay only on change
 
-function getVisibleCanvasBounds() {
-  const cw = cwEl ? cwEl.getBoundingClientRect() : { left: 0, right: window.innerWidth, width: window.innerWidth, height: window.innerHeight };
+function getVisibleCanvasBounds(cwRect) {
+  const cw = cwRect || (cwEl ? cwEl.getBoundingClientRect() : { left: 0, right: window.innerWidth, width: window.innerWidth, height: window.innerHeight });
   const insp = document.getElementById("region-inspector");
   let maxScreenX = cw.width;
   if (insp) {
@@ -783,11 +783,11 @@ function getVisibleCanvasBounds() {
   };
 }
 
-function applyDependencyLayout(onlyUnplaced) {
+function applyDependencyLayout(onlyUnplaced, cwRect) {
   const d = doc();
   if (!d) return;
 
-  const bounds = getVisibleCanvasBounds();
+  const bounds = getVisibleCanvasBounds(cwRect);
   const layers = dependencyLayers(d);
   const byLayer = {};
   (d.spec.resources || []).forEach(function (r) {
@@ -797,10 +797,13 @@ function applyDependencyLayout(onlyUnplaced) {
   const layerKeys = Object.keys(byLayer).map(Number).sort(function (a, b) { return a - b; });
   const hasEnv = !!(d.spec && ((d.spec.environment && Object.keys(d.spec.environment).length > 0) || (Array.isArray(d.spec.environmentConfigs) && d.spec.environmentConfigs.length > 0)));
   const xrEl = canvasEl ? canvasEl.querySelector('.node[data-id="' + CSS.escape(XR_ID) + '"]') : null;
-  let sourceW = xrEl ? xrEl.offsetWidth : 220;
+  const xrW = xrEl ? xrEl.offsetWidth : 220;
+  let sourceW = xrW;
+  let envW = 0;
   if (hasEnv) {
     const envEl = canvasEl ? canvasEl.querySelector('.node[data-id="' + CSS.escape(ENV_ID) + '"]') : null;
-    sourceW = Math.max(sourceW, envEl ? envEl.offsetWidth : 220);
+    envW = envEl ? envEl.offsetWidth : 220;
+    sourceW = Math.max(sourceW, envW);
   }
 
   const colWidths = [sourceW];
@@ -813,30 +816,50 @@ function applyDependencyLayout(onlyUnplaced) {
     colWidths.push(maxW || 220);
   });
 
+  const xrPos = onlyUnplaced ? S.getPosition(XR_ID) : null;
+  const envPos = (onlyUnplaced && hasEnv) ? S.getPosition(ENV_ID) : null;
+
   const numCols = colWidths.length;
-  let X0 = 40;
+  let X0 = xrPos ? xrPos.x : 40;
   let GX = 60;
 
   if (numCols > 1) {
-    const sumColWidths = colWidths.reduce(function (a, b) { return a + b; }, 0);
     const gaps = numCols - 1;
-    let availableForSpacing = bounds.canvasMaxX - 24 - sumColWidths;
+    const sumResourceWidths = colWidths.slice(1).reduce(function (a, b) { return a + b; }, 0);
+    const leftMargin = 16;
+    const rightMargin = 24;
+    const sourceLeft = envPos ? Math.min(X0, envPos.x) : X0;
+    const sourceRight = Math.max(X0 + xrW, hasEnv ? (envPos ? envPos.x : X0) + envW : 0);
+    const minNeededSpan = (sourceRight - sourceLeft) + gaps * 16 + sumResourceWidths;
+    const defaultRight = sourceRight + gaps * GX + sumResourceWidths;
 
-    const minNeededSpacing = 16 + gaps * 16;
-    const totalMinCanvas = sumColWidths + minNeededSpacing + 24;
+    let viewChanged = false;
+    if (view.x + defaultRight * view.k > bounds.screenMaxX - rightMargin) {
+      const availScreen = Math.max(10, bounds.screenMaxX - leftMargin - rightMargin);
+      if (minNeededSpan * view.k > availScreen) {
+        const targetK = Math.max(K_MIN, Math.min(1, availScreen / minNeededSpan));
+        if (targetK < view.k) {
+          view.k = targetK;
+          viewChanged = true;
+        }
+      }
 
-    if (totalMinCanvas > bounds.screenMaxX && (view.k === 1 && view.x === 0 || !onlyUnplaced)) {
-      const targetK = Math.max(K_MIN, Math.min(1, bounds.screenMaxX / totalMinCanvas));
-      if (targetK < view.k) {
-        view.k = targetK;
-        applyView(true);
-        availableForSpacing = ((bounds.screenMaxX - 24) / view.k) - sumColWidths;
+      const minViewX = Math.min(view.x, leftMargin - sourceLeft * view.k);
+      const maxCanvasX = (bounds.screenMaxX - rightMargin - minViewX) / view.k;
+      const availableForGaps = maxCanvasX - sourceRight - sumResourceWidths;
+      if (availableForGaps < gaps * 60) {
+        GX = Math.max(16, Math.min(60, Math.floor(availableForGaps / gaps)));
+      }
+
+      const finalRight = sourceRight + gaps * GX + sumResourceWidths;
+      const maxViewX = bounds.screenMaxX - rightMargin - finalRight * view.k;
+      if (view.x > maxViewX) {
+        view.x = Math.max(minViewX, maxViewX);
+        viewChanged = true;
       }
     }
-
-    if (availableForSpacing < 40 + gaps * 60) {
-      X0 = Math.max(16, Math.min(40, Math.floor(availableForSpacing * 0.2)));
-      GX = Math.max(16, Math.min(60, Math.floor((availableForSpacing - X0) / gaps)));
+    if (viewChanged) {
+      applyView(true);
     }
   }
 
@@ -887,6 +910,27 @@ function triggerTabSwitch(target) {
   } else {
     switchTab(target);
   }
+}
+
+function syncAutoLayout(freshCards, cwRect) {
+  let sig = "";
+  if (freshCards || autoPlaced.size > 0) {
+    canvasEl.querySelectorAll(".node").forEach(function (el) {
+      const id = el.getAttribute("data-id");
+      if (freshCards || autoPlaced.has(id)) sig += id + ":" + el.offsetWidth + "x" + el.offsetHeight + ";";
+    });
+  }
+  const anyUnplaced = freshCards || (autoPlaced.size > 0 && sig !== lastLayoutSig);
+  lastLayoutSig = sig;
+  if (anyUnplaced) {
+    applyDependencyLayout(true, cwRect);
+    canvasEl.querySelectorAll(".node").forEach(function (el) {
+      const p = S.getPosition(el.getAttribute("data-id"));
+      if (p) { el.style.left = p.x + "px"; el.style.top = p.y + "px"; }
+    });
+    return true;
+  }
+  return false;
 }
 
 function render() {
@@ -967,22 +1011,7 @@ function render() {
   // measured layout pass for cards that have no stored position
   const freshCards = (d.spec.resources || []).some(function (r) { return !S.getPosition(r.name); }) ||
     !S.getPosition(XR_ID) || (hasEnv && !S.getPosition(ENV_ID));
-  let sig = "";
-  if (freshCards || autoPlaced.size > 0) {
-    canvasEl.querySelectorAll(".node").forEach(function (el) {
-      const id = el.getAttribute("data-id");
-      if (freshCards || autoPlaced.has(id)) sig += id + ":" + el.offsetWidth + "x" + el.offsetHeight + ";";
-    });
-  }
-  const anyUnplaced = freshCards || (autoPlaced.size > 0 && sig !== lastLayoutSig);
-  lastLayoutSig = sig;
-  if (anyUnplaced) {
-    applyDependencyLayout(true);
-    canvasEl.querySelectorAll(".node").forEach(function (el) {
-      const p = S.getPosition(el.getAttribute("data-id"));
-      if (p) { el.style.left = p.x + "px"; el.style.top = p.y + "px"; }
-    });
-  }
+  syncAutoLayout(freshCards);
   Object.keys(cardSizes).forEach(function (n) {
     const el = canvasEl.querySelector('.node[data-id="' + CSS.escape(n) + '"]');
     if (el) applyCardSize(el, n);
@@ -1077,7 +1106,7 @@ function deleteWire(w) {
   });
 }
 
-function drawWires() {
+function drawWires(cwRectOpt) {
   if (!wiresEl) return;
   const d = doc();
   if (!d) { wiresEl.innerHTML = ""; return; }
@@ -1089,7 +1118,7 @@ function drawWires() {
       fans[root] = (fans[root] || 0) + 1;
     }
   });
-  const cwRect = ws.length && cwEl ? cwEl.getBoundingClientRect() : null;
+  const cwRect = cwRectOpt || (ws.length && cwEl ? cwEl.getBoundingClientRect() : null);
   let s = "";
   let delButtons = "";
   ws.forEach(function (w, idx) {
@@ -2280,10 +2309,18 @@ export function init(rootEl, deps) {
       el.classList.toggle("sel", is);
       if (is) found = true;
     });
-    drawWires();
     // a selection naming a card that is not in the DOM yet (fresh add)
     // still needs the full render path
-    if (sel && !found) render();
+    if (sel && !found) {
+      render();
+      return;
+    }
+    let cwRect = null;
+    if (!gestureActive && autoPlaced.size > 0) {
+      cwRect = cwEl ? cwEl.getBoundingClientRect() : null;
+      syncAutoLayout(false, cwRect);
+    }
+    drawWires(cwRect);
   });
 
   reloadKindsAndRender();

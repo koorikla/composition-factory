@@ -107,15 +107,22 @@ export function computeDependencyLayout(d, options = {}) {
     return (s && typeof s.height === "number") ? s.height : LAYOUT_CONFIG.DEFAULT_HEIGHT;
   }
 
-  const hasEnv = !!(d.spec && d.spec.environment && Object.keys(d.spec.environment).length > 0);
-  let sourceW = width(xrId);
+  const hasEnv = !!(d.spec && (
+    (d.spec.environment && Object.keys(d.spec.environment).length > 0) ||
+    (Array.isArray(d.spec.environmentConfigs) && d.spec.environmentConfigs.length > 0)
+  ));
+  const existingXrPos = onlyUnplaced ? getPos(xrId) : null;
+  const xrPos = existingXrPos || { x: X0, y: Y0 };
+  if (!existingXrPos) setPosition(xrId, xrPos);
+
+  let sourceRight = xrPos.x + width(xrId);
   if (hasEnv) {
-    sourceW = Math.max(sourceW, width(envId));
-    const envY = Y0 + height(xrId) + GY;
-    if (!getPos(envId) || !onlyUnplaced) setPosition(envId, { x: X0, y: envY });
+    const existingEnvPos = onlyUnplaced ? getPos(envId) : null;
+    const envPos = existingEnvPos || { x: xrPos.x, y: xrPos.y + height(xrId) + GY };
+    if (!existingEnvPos) setPosition(envId, envPos);
+    sourceRight = Math.max(sourceRight, envPos.x + width(envId));
   }
-  let x = X0 + sourceW + GX; // layer 1 starts right of the source cards
-  if (!getPos(xrId) || !onlyUnplaced) setPosition(xrId, { x: X0, y: Y0 });
+  let x = sourceRight + GX; // layer 1 starts right of the placed source cards
 
   Object.keys(byLayer).map(Number).sort(function (a, b) { return a - b; }).forEach(function (L) {
     let y = Y0;
