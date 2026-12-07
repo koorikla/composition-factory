@@ -179,18 +179,26 @@ function hasSetFieldValue(f) {
 }
 
 /** Match Inspector and canvas ports: requiredChain, or every ancestor branch is active. */
-export function isFieldEffectivelyRequired(f, res, isEnvelope) {
+export function isFieldEffectivelyRequired(f, res, isEnvelope = false) {
   if (!f) return false;
   if (f.branch) return true;
   if (!f.required && !f.requiredChain) return false;
   if (f.requiredChain) return true;
   if (!f.path) return false;
+  // providerConfigRef.name and providerConfigRef.kind auto-default each other in the emitter,
+  // so the providerConfigRef branch is always active when an explicit override is set (isAuto handles unset).
+  if (isEnvelope && (f.path === "providerConfigRef.name" || f.path === "providerConfigRef.kind")) {
+    return true;
+  }
   const parts = f.path.split(".");
   const resFields = isEnvelope ? ((res && res.envelope) || {}) : ((res && res.fields) || {});
   const keys = Object.keys(resFields);
   for (let i = 1; i < parts.length; i++) {
     const ancestor = parts.slice(0, i).join(".");
     const hasSet = keys.some(function (k) {
+      if (k === f.path || k.startsWith(f.path + ".") || k.startsWith(f.path + "[")) {
+        return false;
+      }
       if (k === ancestor || k.startsWith(ancestor + ".") || k.startsWith(ancestor + "[")) {
         return hasSetFieldValue(resFields[k]);
       }
