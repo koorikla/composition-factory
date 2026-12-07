@@ -3170,6 +3170,17 @@ func summarizeElseLines(elseLines []indexedLine) string {
 	return summary
 }
 
+func matchLoopedXRResourceRef(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if m := reLoopedXRRefMeta.FindStringSubmatch(trimmed); len(m) >= 3 {
+		if m[1] != "" {
+			return m[1]
+		}
+		return m[2]
+	}
+	return ""
+}
+
 func normalizeLoopedMetadataName(res *blueprint.Resource, nameMapping map[string]string, bp *blueprint.Blueprint, tracker *paramDefaultTracker) {
 	if res == nil || res.ForEach == "" {
 		return
@@ -3179,18 +3190,11 @@ func normalizeLoopedMetadataName(res *blueprint.Resource, nameMapping map[string
 		return
 	}
 	trimmed := strings.TrimSpace(f.Raw)
-	if m := reLoopedXRRefMeta.FindStringSubmatch(trimmed); len(m) >= 3 {
-		srcRes := m[1]
-		if srcRes == "" {
-			srcRes = m[2]
-		}
-		if srcRes != "" {
-			if nameMapping != nil && nameMapping[srcRes] != "" {
-				srcRes = nameMapping[srcRes]
-			}
-			res.Fields["metadata.name"] = blueprint.Field{From: "resources." + srcRes + ".metadata.name"}
-			return
-		}
+	if reLoopedXRRefMeta.MatchString(trimmed) {
+		// Defer promotion of {{ printf "%s-<suffix>-%d" $xr $i }} to
+		// resolveResourceRefs after all resources are parsed so non-resource
+		// suffixes (and self/looped targets) remain raw.
+		return
 	}
 	if m := reLoopedPrintfMeta.FindStringSubmatch(trimmed); len(m) >= 2 {
 		arg := strings.TrimSpace(m[1])
@@ -5215,19 +5219,23 @@ func rewriteStatusReferences(bp *blueprint.Blueprint, nameMapping map[string]str
 }
 
 // resolveResourceRefs promotes raw {{ $xr }}-<suffix> / printf "%s-<suffix>" $xr
-// expressions into resources.<name>.metadata.name wires only when <suffix> resolves
-// to a distinct, unlooped composed resource in the blueprint; otherwise the raw
+// (and looped {{ printf "%s-<suffix>-%d" $xr $i }} on metadata.name) expressions
+// into resources.<name>.metadata.name wires only when <suffix> resolves to a
+// distinct, unlooped composed resource in the blueprint; otherwise the raw
 // expression is preserved.
 func resolveResourceRefs(bp *blueprint.Blueprint, nameMapping map[string]string) {
 	if bp == nil || len(bp.Spec.Resources) == 0 {
 		return
 	}
-	resolveFieldMap := func(resName string, fields map[string]blueprint.Field) {
+	resolveFieldMap := func(r *blueprint.Resource, fields map[string]blueprint.Field, allowLoopedMeta bool) {
 		for k, f := range fields {
 			if f.Raw == "" || f.From != "" {
 				continue
 			}
 			srcRes := matchResourceRef(f.Raw)
+			if srcRes == "" && allowLoopedMeta && r.ForEach != "" && k == "metadata.name" {
+				srcRes = matchLoopedXRResourceRef(f.Raw)
+			}
 			if srcRes == "" {
 				continue
 			}
@@ -5235,7 +5243,7 @@ func resolveResourceRefs(bp *blueprint.Blueprint, nameMapping map[string]string)
 				srcRes = nameMapping[srcRes]
 			}
 			decl := bp.ResourceNamed(srcRes)
-			if decl == nil || decl.Name == resName || decl.ForEach != "" {
+			if decl == nil || decl.Name == r.Name || decl.ForEach != "" {
 				continue
 			}
 			fields[k] = blueprint.Field{From: "resources." + decl.Name + ".metadata.name"}
@@ -5243,8 +5251,8 @@ func resolveResourceRefs(bp *blueprint.Blueprint, nameMapping map[string]string)
 	}
 	for i := range bp.Spec.Resources {
 		r := &bp.Spec.Resources[i]
-		resolveFieldMap(r.Name, r.Fields)
-		resolveFieldMap(r.Name, r.Annotations)
+		resolveFieldMap(r, r.Fields, true)
+		resolveFieldMap(r, r.Annotations, false)
 	}
 }
 
