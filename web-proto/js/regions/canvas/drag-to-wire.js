@@ -169,6 +169,38 @@ export function isReadOnlyMetadataField(path) {
   );
 }
 
+function hasSetFieldValue(f) {
+  if (!f || typeof f !== "object") return false;
+  return !!(
+    (typeof f.from === "string" && f.from) ||
+    (typeof f.raw === "string" && f.raw) ||
+    (typeof f.value === "string" && f.value)
+  );
+}
+
+/** Match Inspector and canvas ports: requiredChain, or every ancestor branch is active. */
+export function isFieldEffectivelyRequired(f, res, isEnvelope) {
+  if (!f) return false;
+  if (f.branch) return true;
+  if (!f.required && !f.requiredChain) return false;
+  if (f.requiredChain) return true;
+  if (!f.path) return false;
+  const parts = f.path.split(".");
+  const resFields = isEnvelope ? ((res && res.envelope) || {}) : ((res && res.fields) || {});
+  const keys = Object.keys(resFields);
+  for (let i = 1; i < parts.length; i++) {
+    const ancestor = parts.slice(0, i).join(".");
+    const hasSet = keys.some(function (k) {
+      if (k === ancestor || k.startsWith(ancestor + ".") || k.startsWith(ancestor + "[")) {
+        return hasSetFieldValue(resFields[k]);
+      }
+      return false;
+    });
+    if (!hasSet) return false;
+  }
+  return true;
+}
+
 export function buildFieldPickerCandidates(specFields, envelopeFields, filter, ctx) {
   const xrId = deps.XR_ID || XR_ID;
   const envId = deps.ENV_ID || ENV_ID;
@@ -180,9 +212,18 @@ export function buildFieldPickerCandidates(specFields, envelopeFields, filter, c
   const srcOwnerTerm = (ctx.srcOwner && ctx.srcOwner !== xrId && ctx.srcOwner !== envId && ctx.srcOwner !== "environment")
     ? ctx.srcOwner.toLowerCase().replace(/[^a-z0-9]/g, "") : "";
   const srcType = ctx.srcType || "string";
-  const res = ctx.resource || {};
+  let res = ctx.resource || {};
+  if ((!res.fields && !res.envelope) && res.name && ctx.blueprint && ctx.blueprint.spec && Array.isArray(ctx.blueprint.spec.resources)) {
+    const bpRes = ctx.blueprint.spec.resources.find(function (r) { return r.name === res.name; });
+    if (bpRes) res = bpRes;
+  }
   const isSecret = res.kind === "Secret";
-  const isSrcParamReq = !!(ctx.param && (ctx.param.required || ctx.param.requiredChain));
+  const paramObj = ctx.param || (
+    ctx.srcOwner === xrId && ctx.srcPath && ctx.blueprint && ctx.blueprint.spec &&
+    ctx.blueprint.spec.xrd && ctx.blueprint.spec.xrd.parameters &&
+    ctx.blueprint.spec.xrd.parameters[ctx.srcPath]
+  ) || null;
+  const isSrcParamReq = !!(paramObj && (paramObj.required || paramObj.requiredChain));
 
   // 1. Spec / forProvider fields
   (specFields || []).forEach(function (f) {
@@ -204,7 +245,7 @@ export function buildFieldPickerCandidates(specFields, envelopeFields, filter, c
     }
     const targetType = f.type || "string";
     const typeMatch = isFieldPickerTypeMatch(srcType, targetType);
-    const isReq = !!(f.requiredChain || f.required);
+    const isReq = isFieldEffectivelyRequired(f, res, false);
     const isOptWarn = !!(isReq && ctx.srcOwner === xrId && !isSrcParamReq);
     const isMatch = (srcTerm && (pNorm.indexOf(srcTerm) >= 0 || srcTerm.indexOf(pNorm) >= 0)) ||
       (srcOwnerTerm && (pNorm.indexOf(srcOwnerTerm) >= 0 || srcOwnerTerm.indexOf(pNorm) >= 0));
@@ -245,7 +286,9 @@ export function buildFieldPickerCandidates(specFields, envelopeFields, filter, c
     if (q && pLower.indexOf(q) === -1 && desc.toLowerCase().indexOf(q) === -1) {
       return;
     }
-    const isReq = !!(ef.requiredChain || ef.required);
+    const envMap = res.envelope || {};
+    const isAuto = !hasSetFieldValue(envMap[p]) && (p === "providerConfigRef.name" || p === "providerConfigRef.kind");
+    const isReq = isFieldEffectivelyRequired(ef, res, true) && !isAuto;
     const isOptWarn = !!(isReq && ctx.srcOwner === xrId && !isSrcParamReq);
     let score = 10;
     if (isReq) score += 30;
@@ -396,6 +439,7 @@ export function openFieldPicker(x, y, srcOwner, srcPath, targetRes) {
     srcType: srcType,
     param: paramObj,
     resource: res,
+    blueprint: d,
   };
 
   let cachedSpecFields = [];
