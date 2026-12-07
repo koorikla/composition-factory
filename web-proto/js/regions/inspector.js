@@ -276,7 +276,7 @@ function modeButtons(path, pressed, isEnv) {
   }).join("") + "</span>";
 }
 
-function wireSelectHtml(path, fieldType, params, otherResources, otherStatusMap, isEnv, isRequired, currentFrom, env) {
+function wireSelectHtml(path, fieldType, params, otherResources, otherStatusMap, isEnv, isRequired, currentFrom, env, defaultNewParamReq = undefined) {
   if (!env && store.state && store.state.doc && store.state.doc.spec) {
     env = store.state.doc.spec.environment;
   }
@@ -386,6 +386,7 @@ function wireSelectHtml(path, fieldType, params, otherResources, otherStatusMap,
     h += '<div style="margin-top:2px"><span class="wire-warn" style="color:var(--warn);font-size:10px" title="Optional parameter wired to required field: render will omit if missing">&#9888; optional param into required field</span></div>';
   }
   if (pendingNewParam === npKey) {
+    var npReq = defaultNewParamReq !== undefined ? !!defaultNewParamReq : !!isRequired;
     h += '<div class="frow" style="margin-top:4px;margin-bottom:0">' +
       '<input class="tin" data-npname="' + esc(npKey) + '" placeholder="parameterName" aria-label="New parameter name">' +
       '<select class="tsel" data-nptype="' + esc(npKey) + '" aria-label="New parameter type">' +
@@ -393,8 +394,8 @@ function wireSelectHtml(path, fieldType, params, otherResources, otherStatusMap,
         return "<option" + (t === suggestedParamType(fieldType) ? " selected" : "") + ">" + t + "</option>";
       }).join("") + "</select>" +
       '<label style="display:flex;align-items:center;gap:3px;font-size:11px;color:var(--faint);cursor:pointer" title="Required parameter">' +
-      '<input type="checkbox" data-npreq="' + esc(npKey) + '"' + (isRequired ? ' checked' : '') + '> req</label>' +
-      '<button class="btn sm" data-npok="' + esc(npKey) + '"' + (isRequired ? ' data-npreq="true"' : '') + '>Add</button>' +
+      '<input type="checkbox" data-npreq="' + esc(npKey) + '"' + (npReq ? ' checked' : '') + '> req</label>' +
+      '<button class="btn sm" data-npok="' + esc(npKey) + '"' + (npReq ? ' data-npreq="true"' : '') + '>Add</button>' +
       '<button class="del" data-npcancel="' + esc(npKey) + '" title="Cancel">&#215;</button></div>';
   }
   return h;
@@ -412,6 +413,9 @@ function isFieldEffectivelyRequired(f, res, isEnvelope) {
   for (var i = 1; i < parts.length; i++) {
     var ancestor = parts.slice(0, i).join(".");
     var hasSet = Object.keys(resFields).some(function (k) {
+      if (k === f.path || k.startsWith(f.path + ".") || k.startsWith(f.path + "[")) {
+        return false;
+      }
       if (k === ancestor || k.startsWith(ancestor + ".") || k.startsWith(ancestor + "[")) {
         return !!entryOf(res, k, isEnvelope);
       }
@@ -558,7 +562,6 @@ function envelopeFieldRow(res, f, params, otherResources, otherStatusMap, env) {
   var isStatusWire = wired && entry.from && entry.from.indexOf("resources.") === 0;
   var isEnvWire = wired && entry.from && entry.from.indexOf("env.") === 0;
   var isAuto = !entry && (f.path === "providerConfigRef.name" || f.path === "providerConfigRef.kind");
-  var showReq = f.required && !isAuto;
   var isEffectiveReq = isFieldEffectivelyRequired(f, res, true) && !isAuto;
   var isXr = entry && !entry.from && entry.raw === "{{ $xr }}";
 
@@ -578,11 +581,11 @@ function envelopeFieldRow(res, f, params, otherResources, otherStatusMap, env) {
         '<span class="x" role="button" tabindex="0" data-env-unwire="' + esc(f.path) + '" title="Remove wire">&#215;</span>' +
         (envFullBinding ? '<div class="bound-binding-detail" style="color:' + wireCol + '">' + esc(envFullBinding) + '</div>' : '') +
         '</div>';
-      if (showReq && !isXr && isOptParamWire(entry.from, params)) {
+      if (isEffectiveReq && !isXr && isOptParamWire(entry.from, params)) {
         h += '<div style="margin-top:2px"><span class="wire-warn" style="color:var(--warn);font-size:10px" title="Optional parameter wired to required field: render will omit if missing">&#9888; optional param into required field</span></div>';
       }
     } else {
-      h += wireSelectHtml(f.path, f.type, params, otherResources, otherStatusMap, true, !!showReq, isXr ? "$xr" : (entry && entry.from), env);
+      h += wireSelectHtml(f.path, f.type, params, otherResources, otherStatusMap, true, !!isEffectiveReq, isXr ? "$xr" : (entry && entry.from), env, !!(f.required && !isAuto));
     }
   } else if (m === "r") {
     h += rawEditorHtml(f.path, entry ? entry.raw : "", true, res, params, otherResources, otherStatusMap);
