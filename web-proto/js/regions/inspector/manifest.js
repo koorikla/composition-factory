@@ -184,49 +184,32 @@ export function onManifestKeydown(e, box) {
   return false;
 }
 
-/** Total schema leaves whose path or description contains the query. */
+function fieldMatchesQuery(f, ql) {
+  return f.path.toLowerCase().indexOf(ql) !== -1 || (f.description || "").toLowerCase().indexOf(ql) !== -1;
+}
+
+/** Total schema and envelope leaves whose path or description contains the query. */
 export function countSearchHits(fields, q, envelope) {
   if (!q) return 0;
   var ql = q.toLowerCase();
-  var match = function (f) {
-    return f.path.toLowerCase().indexOf(ql) !== -1 || (f.description || "").toLowerCase().indexOf(ql) !== -1;
-  };
-  var all = (fields || []).filter(match);
-  if (envelope && envelope.length) {
-    var seen = {};
-    for (var i = 0; i < all.length; i++) seen[all[i].path] = true;
-    for (var j = 0; j < envelope.length; j++) {
-      var ef = envelope[j];
-      if (!seen[ef.path] && match(ef)) {
-        all.push(ef);
-        seen[ef.path] = true;
-      }
-    }
-  }
-  return all.length;
+  var schemaCount = (fields || []).filter(function (f) { return fieldMatchesQuery(f, ql); }).length;
+  var envCount = (envelope || []).filter(function (ef) { return fieldMatchesQuery(ef, ql); }).length;
+  return schemaCount + envCount;
 }
 
 /** Up to 30 schema leaves whose path or description contains the query,
- *  listed under the manifest; a click opens the Fields view on that field. */
+ *  listed under the manifest; a click opens the Fields view on that field.
+ *  Envelope fields render in their own Crossplane Envelope section below, so
+ *  they are excluded here (and suppress the empty-state banner when they match). */
 export function searchHitsHtml(fields, q, envelope) {
   var ql = q.toLowerCase();
-  var match = function (f) {
-    return f.path.toLowerCase().indexOf(ql) !== -1 || (f.description || "").toLowerCase().indexOf(ql) !== -1;
-  };
-  var all = (fields || []).filter(match);
-  if (envelope && envelope.length) {
-    var seen = {};
-    for (var i = 0; i < all.length; i++) seen[all[i].path] = true;
-    for (var j = 0; j < envelope.length; j++) {
-      var ef = envelope[j];
-      if (!seen[ef.path] && match(ef)) {
-        all.push(ef);
-        seen[ef.path] = true;
-      }
-    }
-  }
+  var all = (fields || []).filter(function (f) { return fieldMatchesQuery(f, ql); });
   var hits = all.slice(0, 30);
-  if (!hits.length) return '<div class="empty search-hits-empty">No schema field matches “' + esc(q) + '”.</div>';
+  if (!hits.length) {
+    var hasEnvelopeHits = (envelope || []).some(function (ef) { return fieldMatchesQuery(ef, ql); });
+    if (hasEnvelopeHits) return "";
+    return '<div class="empty search-hits-empty">No schema field matches “' + esc(q) + '”.</div>';
+  }
   var count = hits.length < all.length ? "first " + hits.length + " of " + all.length : String(all.length);
   return '<div class="insp-sec search-hits"><div class="lbl">Schema matches (' + count + ')</div>' +
     hits.map(function (f) {
@@ -273,7 +256,7 @@ export function updateSearchVisible(box, search, view, hitCount, searchCountEl, 
 
   if (search) {
     var target = view === "manifest"
-      ? box.querySelector(".search-hits, .search-hits-empty, .empty")
+      ? box.querySelector(".search-hits, .search-hits-empty, .fld, .empty")
       : box.querySelector("#insp > .fld, #insp .fld, .empty");
     if (target) {
       var boxRect = box.getBoundingClientRect();
