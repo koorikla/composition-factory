@@ -3989,11 +3989,6 @@ func resourceFromMap(m map[string]any, opts Options, placeholders []string, repo
 					} else {
 						res.Annotations[rawK] = blueprint.Field{Raw: rawStr}
 					}
-				} else if srcRes := matchResourceRef(trimmed); srcRes != "" {
-					if nameMapping != nil && nameMapping[srcRes] != "" {
-						srcRes = nameMapping[srcRes]
-					}
-					res.Annotations[rawK] = blueprint.Field{From: "resources." + srcRes + ".metadata.name"}
 				} else if tmplName := matchTemplateInclude(rawStr); tmplName != "" {
 					if templateExists(bp, tmplName) {
 						res.Annotations[rawK] = blueprint.Field{Template: tmplName}
@@ -4476,11 +4471,6 @@ func extractFields(prefix string, obj map[string]any, out map[string]blueprint.F
 				} else {
 					out[path] = blueprint.Field{From: "resources." + srcRes + "." + targetKind + "." + targetField}
 				}
-			} else if srcRes := matchResourceRef(trimmed); srcRes != "" {
-				if nameMapping != nil && nameMapping[srcRes] != "" {
-					srcRes = nameMapping[srcRes]
-				}
-				out[path] = blueprint.Field{From: "resources." + srcRes + ".metadata.name"}
 			} else if tmplName := matchTemplateInclude(rawStr); tmplName != "" && !isNative {
 				if templateExists(bp, tmplName) {
 					out[path] = blueprint.Field{Template: tmplName}
@@ -4542,11 +4532,6 @@ func extractFields(prefix string, obj map[string]any, out map[string]blueprint.F
 						} else {
 							out[elemPath] = blueprint.Field{From: "resources." + srcRes + "." + targetKind + "." + targetField}
 						}
-					} else if srcRes := matchResourceRef(trimmed); srcRes != "" {
-						if nameMapping != nil && nameMapping[srcRes] != "" {
-							srcRes = nameMapping[srcRes]
-						}
-						out[elemPath] = blueprint.Field{From: "resources." + srcRes + ".metadata.name"}
 					} else if tmplName := matchTemplateInclude(rawStr); tmplName != "" && !isNative {
 						if templateExists(bp, tmplName) {
 							out[elemPath] = blueprint.Field{Template: tmplName}
@@ -4737,6 +4722,41 @@ func rewriteStatusReferences(bp *blueprint.Blueprint, nameMapping map[string]str
 			}
 			bp.Spec.Templates[tName] = body
 		}
+	}
+	resolveResourceRefs(bp, nameMapping)
+}
+
+// resolveResourceRefs promotes raw {{ $xr }}-<suffix> / printf "%s-<suffix>" $xr
+// expressions into resources.<name>.metadata.name wires only when <suffix> resolves
+// to a distinct, unlooped composed resource in the blueprint; otherwise the raw
+// expression is preserved.
+func resolveResourceRefs(bp *blueprint.Blueprint, nameMapping map[string]string) {
+	if bp == nil || len(bp.Spec.Resources) == 0 {
+		return
+	}
+	resolveFieldMap := func(resName string, fields map[string]blueprint.Field) {
+		for k, f := range fields {
+			if f.Raw == "" || f.From != "" {
+				continue
+			}
+			srcRes := matchResourceRef(f.Raw)
+			if srcRes == "" {
+				continue
+			}
+			if nameMapping != nil && nameMapping[srcRes] != "" {
+				srcRes = nameMapping[srcRes]
+			}
+			decl := bp.ResourceNamed(srcRes)
+			if decl == nil || decl.Name == resName || decl.ForEach != "" {
+				continue
+			}
+			fields[k] = blueprint.Field{From: "resources." + decl.Name + ".metadata.name"}
+		}
+	}
+	for i := range bp.Spec.Resources {
+		r := &bp.Spec.Resources[i]
+		resolveFieldMap(r.Name, r.Fields)
+		resolveFieldMap(r.Name, r.Annotations)
 	}
 }
 
