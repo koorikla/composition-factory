@@ -77,12 +77,14 @@ func collectTemplateEvidence(tmpl string, ev map[string]*paramEvidence) {
 			get(m[1]).refs++
 		}
 	}
+	dotIdx := reEvidenceRef.SubexpIndex("dotParam")
+	idxIdx := reEvidenceRef.SubexpIndex("idxParam")
 	for _, m := range reEvidenceRef.FindAllStringSubmatchIndex(tmpl, -1) {
 		var name string
-		if m[2] >= 0 {
-			name = tmpl[m[2]:m[3]]
-		} else if len(m) >= 6 && m[4] >= 0 {
-			name = tmpl[m[4]:m[5]]
+		if dotIdx >= 0 && len(m) > 2*dotIdx+1 && m[2*dotIdx] >= 0 {
+			name = tmpl[m[2*dotIdx]:m[2*dotIdx+1]]
+		} else if idxIdx >= 0 && len(m) > 2*idxIdx+1 && m[2*idxIdx] >= 0 {
+			name = tmpl[m[2*idxIdx]:m[2*idxIdx+1]]
 		}
 		if name == "" {
 			continue
@@ -377,6 +379,10 @@ func compositionEvidence(compDoc map[string]any, ev map[string]*paramEvidence) {
 // recover. synthesized names parameters the adopter added itself (providerName
 // for a Namespaced XRD); those are not a loss.
 func applyXRDlessEvidence(bp *blueprint.Blueprint, compDocs []map[string]any, synthesized map[string]bool, report *LossReport, baseBP *blueprint.Blueprint, store *cache.Store) {
+	applyXRDlessEvidenceWithDefaults(bp, compDocs, synthesized, report, baseBP, store, nil)
+}
+
+func applyXRDlessEvidenceWithDefaults(bp *blueprint.Blueprint, compDocs []map[string]any, synthesized map[string]bool, report *LossReport, baseBP *blueprint.Blueprint, store *cache.Store, tracker *paramDefaultTracker) {
 	ev := make(map[string]*paramEvidence)
 	for _, doc := range compDocs {
 		compositionEvidence(doc, ev)
@@ -402,17 +408,6 @@ func applyXRDlessEvidence(bp *blueprint.Blueprint, compDocs []map[string]any, sy
 						e = &paramEvidence{}
 						ev[param] = e
 					}
-					hasDefault := false
-					if bpParam, ok := bp.Spec.XRD.Parameters[param]; ok && bpParam.Default != "" {
-						hasDefault = true
-					} else if baseBP != nil {
-						if bpParam, ok := baseBP.Spec.XRD.Parameters[param]; ok && bpParam.Default != "" {
-							hasDefault = true
-						}
-					}
-					if !hasDefault {
-						e.required = true
-					}
 					e.integer = true
 				}
 			}
@@ -425,7 +420,6 @@ func applyXRDlessEvidence(bp *blueprint.Blueprint, compDocs []map[string]any, sy
 					e = &paramEvidence{}
 					ev[param] = e
 				}
-				e.required = true
 				if op == "" {
 					e.boolean = true
 				} else {
@@ -441,6 +435,84 @@ func applyXRDlessEvidence(bp *blueprint.Blueprint, compDocs []map[string]any, sy
 	}
 	sort.Strings(names)
 
+	// Phase 1: Settle parameter types first so inline default compatibility checks
+	// run against the final inferred parameter types.
+	typeLostByPath := make(map[string]string)
+	for _, name := range names {
+		if synthesized[name] {
+			continue
+		}
+		p := bp.Spec.XRD.Parameters[name]
+		var baseParam *blueprint.Parameter
+		if baseBP != nil {
+			if bpParam, ok := baseBP.Spec.XRD.Parameters[name]; ok {
+				baseParam = &bpParam
+			}
+		}
+		if p.Type == "object" && len(p.Properties) > 0 {
+			var baseProps map[string]blueprint.Parameter
+			if baseParam != nil {
+				baseProps = baseParam.Properties
+			}
+			settlePropertyTypes(p.Properties, baseProps, name, "xrd.parameters."+name, ev, typeLostByPath)
+			bp.Spec.XRD.Parameters[name] = p
+			continue
+		}
+		typeLostByPath["xrd.parameters."+name] = settleParamType(&p, ev[name], baseParam)
+		bp.Spec.XRD.Parameters[name] = p
+	}
+
+	// Phase 2: Reconcile inline Go-template defaults against settled types and
+	// cross-reference consistency.
+	if tracker == nil && len(compDocs) > 0 {
+		tracker = collectParamDefaultTrackerFromDocs(compDocs)
+	}
+	if tracker != nil {
+		tracker.reconcile(bp, report)
+	}
+
+	// Phase 3: Now that Parameter.Default has been reconciled, finalize required
+	// evidence for ForEach and When parameters that remain without a default.
+	for _, r := range bp.Spec.Resources {
+		if r.ForEach != "" {
+			if !strings.HasPrefix(r.ForEach, "env.") && !strings.HasPrefix(r.ForEach, "resources.") {
+				param := strings.TrimSpace(strings.TrimPrefix(r.ForEach, "params."))
+				if param != "" {
+					e := ev[param]
+					if e == nil {
+						e = &paramEvidence{}
+						ev[param] = e
+					}
+					hasDefault := false
+					if bpParam, ok := lookupParam(bp, param); ok && bpParam.Default != "" {
+						hasDefault = true
+					} else if baseBP != nil {
+						if bpParam, ok := baseBP.Spec.XRD.Parameters[param]; ok && bpParam.Default != "" {
+							hasDefault = true
+						}
+					}
+					if !hasDefault {
+						e.required = true
+					}
+				}
+			}
+		}
+		if r.When != "" {
+			source, param, _, _, err := blueprint.ParseWhen(r.When)
+			if err == nil && (source == "params" || source == "") {
+				e := ev[param]
+				if e == nil {
+					e = &paramEvidence{}
+					ev[param] = e
+				}
+				if bpParam, ok := lookupParam(bp, param); !ok || bpParam.Default == "" {
+					e.required = true
+				}
+			}
+		}
+	}
+
+	// Phase 4: Settle Required and emit accurate XRD-less LossReport entries.
 	for _, name := range names {
 		if synthesized[name] {
 			continue
@@ -453,7 +525,7 @@ func applyXRDlessEvidence(bp *blueprint.Blueprint, compDocs []map[string]any, sy
 					baseProps = bpParent.Properties
 				}
 			}
-			settleProperties(p.Properties, baseProps, name, "xrd.parameters."+name, ev, report)
+			settleProperties(p.Properties, baseProps, name, "xrd.parameters."+name, ev, report, typeLostByPath)
 			report.Record("xrd.parameters."+name, "without the XRD, description could not be recovered (combine XRD and Composition into one file, or import XRD to complement)")
 			bp.Spec.XRD.Parameters[name] = p
 			continue
@@ -464,19 +536,117 @@ func applyXRDlessEvidence(bp *blueprint.Blueprint, compDocs []map[string]any, sy
 				baseParam = &bpParam
 			}
 		}
-		settle(&p, ev[name], "xrd.parameters."+name, report, baseParam)
+		settle(&p, ev[name], "xrd.parameters."+name, report, baseParam, typeLostByPath["xrd.parameters."+name])
 		bp.Spec.XRD.Parameters[name] = p
 	}
 }
 
-// settleProperties recursively settles properties of an object parameter.
-func settleProperties(
+func collectParamDefaultTrackerFromDocs(compDocs []map[string]any) *paramDefaultTracker {
+	tracker := newParamDefaultTracker(nil, false)
+	scanPatchList := func(patches []any) {
+		for _, raw := range patches {
+			patch, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			pType, _ := patch["type"].(string)
+			if pType != "" && pType != "FromCompositeFieldPath" {
+				continue
+			}
+			fromPath, _ := patch["fromFieldPath"].(string)
+			var name string
+			switch {
+			case strings.HasPrefix(fromPath, "spec.parameters."):
+				name = strings.TrimPrefix(fromPath, "spec.parameters.")
+			case strings.HasPrefix(fromPath, "spec."):
+				name = strings.TrimPrefix(fromPath, "spec.")
+			}
+			if name != "" && !isReservedCompositeField(name) && isValidParamIdentifier(name) {
+				tracker.markUnDefaulted(name)
+			}
+		}
+	}
+	scanTemplate := func(tmpl string) {
+		tmpl = stripGoTemplateComments(tmpl)
+		for _, action := range reTemplateAction.FindAllStringSubmatch(tmpl, -1) {
+			body := action[1]
+			if strings.HasPrefix(strings.TrimSpace(body), "/*") {
+				continue
+			}
+			scanTemplateActionDefaults(action[0], body, tracker)
+			if pName, rawDef, hasDef := matchParamVarWithDefault(action[0]); pName != "" && hasDef && isValidParamIdentifier(pName) {
+				tracker.recordUse(pName, "template.param."+pName, rawDef)
+			}
+		}
+	}
+	for _, doc := range compDocs {
+		spec, _ := doc["spec"].(map[string]any)
+		if spec == nil {
+			continue
+		}
+		if patchSets, ok := spec["patchSets"].([]any); ok {
+			for _, psRaw := range patchSets {
+				if ps, ok := psRaw.(map[string]any); ok {
+					if patches, ok := ps["patches"].([]any); ok {
+						scanPatchList(patches)
+					}
+				}
+			}
+		}
+		if resources, ok := spec["resources"].([]any); ok {
+			for _, rRaw := range resources {
+				if res, ok := rRaw.(map[string]any); ok {
+					if patches, ok := res["patches"].([]any); ok {
+						scanPatchList(patches)
+					}
+				}
+			}
+		}
+		pipeline, _ := spec["pipeline"].([]any)
+		for _, raw := range pipeline {
+			step, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			input, _ := step["input"].(map[string]any)
+			if input == nil {
+				continue
+			}
+			if patchSets, ok := input["patchSets"].([]any); ok {
+				for _, psRaw := range patchSets {
+					if ps, ok := psRaw.(map[string]any); ok {
+						if patches, ok := ps["patches"].([]any); ok {
+							scanPatchList(patches)
+						}
+					}
+				}
+			}
+			if inline, ok := input["inline"].(map[string]any); ok {
+				if tmpl, ok := inline["template"].(string); ok {
+					scanTemplate(tmpl)
+				}
+			}
+			if resources, ok := input["resources"].([]any); ok {
+				for _, rRaw := range resources {
+					if res, ok := rRaw.(map[string]any); ok {
+						if patches, ok := res["patches"].([]any); ok {
+							scanPatchList(patches)
+						}
+					}
+				}
+			}
+		}
+	}
+	return tracker
+}
+
+func settlePropertyTypes(
 	props map[string]blueprint.Parameter,
 	baseProps map[string]blueprint.Parameter,
 	paramPath string,
 	reportPath string,
 	ev map[string]*paramEvidence,
-	report *LossReport,
+	typeLostByPath map[string]string,
 ) {
 	members := make([]string, 0, len(props))
 	for m := range props {
@@ -504,18 +674,99 @@ func settleProperties(
 			if baseMember != nil {
 				childBaseProps = baseMember.Properties
 			}
-			settleProperties(mp.Properties, childBaseProps, childParamPath, childReportPath, ev, report)
-			report.Record(childReportPath, "without the XRD, description could not be recovered (combine XRD and Composition into one file, or import XRD to complement)")
+			settlePropertyTypes(mp.Properties, childBaseProps, childParamPath, childReportPath, ev, typeLostByPath)
 			props[m] = mp
 		} else {
-			settle(&mp, ev[childParamPath], childReportPath, report, baseMember)
+			typeLostByPath[childReportPath] = settleParamType(&mp, ev[childParamPath], baseMember)
 			props[m] = mp
 		}
 	}
 }
 
+// settleProperties recursively settles properties of an object parameter.
+func settleProperties(
+	props map[string]blueprint.Parameter,
+	baseProps map[string]blueprint.Parameter,
+	paramPath string,
+	reportPath string,
+	ev map[string]*paramEvidence,
+	report *LossReport,
+	typeLostByPath map[string]string,
+) {
+	members := make([]string, 0, len(props))
+	for m := range props {
+		members = append(members, m)
+	}
+	sort.Strings(members)
+
+	for _, m := range members {
+		mp := props[m]
+		var baseMember *blueprint.Parameter
+		if baseProps != nil {
+			if bmp, ok := baseProps[m]; ok {
+				baseMember = &bmp
+			}
+		}
+
+		childParamPath := m
+		if paramPath != "" {
+			childParamPath = paramPath + "." + m
+		}
+		childReportPath := fmt.Sprintf("%s.properties.%s", reportPath, m)
+
+		if mp.Type == "object" && len(mp.Properties) > 0 {
+			var childBaseProps map[string]blueprint.Parameter
+			if baseMember != nil {
+				childBaseProps = baseMember.Properties
+			}
+			settleProperties(mp.Properties, childBaseProps, childParamPath, childReportPath, ev, report, typeLostByPath)
+			report.Record(childReportPath, "without the XRD, description could not be recovered (combine XRD and Composition into one file, or import XRD to complement)")
+			props[m] = mp
+		} else {
+			settle(&mp, ev[childParamPath], childReportPath, report, baseMember, typeLostByPath[childReportPath])
+			props[m] = mp
+		}
+	}
+}
+
+func settleParamType(p *blueprint.Parameter, e *paramEvidence, baseParam *blueprint.Parameter) string {
+	if e == nil {
+		e = &paramEvidence{}
+	}
+	switch {
+	case e.boolean:
+		p.Type = "boolean"
+	case e.integer:
+		p.Type = "integer"
+	case e.quoted > 0 && e.unquoted == 0:
+		p.Type = "string"
+	case e.schemaType != "":
+		p.Type = e.schemaType
+		if baseParam != nil && isCompatibleScalar(e.schemaType, baseParam.Type) {
+			p.Type = baseParam.Type
+		}
+	case e.unquoted > 0:
+		if baseParam != nil && (baseParam.Type == "number" || baseParam.Type == "integer" || baseParam.Type == "boolean") {
+			p.Type = baseParam.Type
+		} else {
+			p.Type = "string"
+			return "type (rendered unquoted, so it is not a string; written as string until the XRD or the CRD schema says which scalar it is)"
+		}
+	default:
+		if p.Type == "boolean" || p.Type == "integer" || p.Type == "object" {
+			// type was already recovered from template structure (e.g. conditional or loop bound) or is an object
+		} else if baseParam != nil && baseParam.Type != "" {
+			p.Type = baseParam.Type
+		} else {
+			p.Type = "string"
+			return "type (written as string)"
+		}
+	}
+	return ""
+}
+
 // settle applies the evidence for one parameter and records what is lost.
-func settle(p *blueprint.Parameter, e *paramEvidence, path string, report *LossReport, baseParam *blueprint.Parameter) {
+func settle(p *blueprint.Parameter, e *paramEvidence, path string, report *LossReport, baseParam *blueprint.Parameter, typeLost string) {
 	if e == nil {
 		e = &paramEvidence{}
 	}
@@ -543,37 +794,14 @@ func settle(p *blueprint.Parameter, e *paramEvidence, path string, report *LossR
 		lost = append(lost, fmt.Sprintf("required (changed from %s to %s)", oldFlag, newFlag))
 	}
 
-	switch {
-	case e.boolean:
-		p.Type = "boolean"
-	case e.integer:
-		p.Type = "integer"
-	case e.quoted > 0 && e.unquoted == 0:
-		p.Type = "string"
-	case e.schemaType != "":
-		p.Type = e.schemaType
-		if baseParam != nil && isCompatibleScalar(e.schemaType, baseParam.Type) {
-			p.Type = baseParam.Type
-		}
-	case e.unquoted > 0:
-		if baseParam != nil && (baseParam.Type == "number" || baseParam.Type == "integer" || baseParam.Type == "boolean") {
-			p.Type = baseParam.Type
-		} else {
-			p.Type = "string"
-			lost = append(lost, "type (rendered unquoted, so it is not a string; written as string until the XRD or the CRD schema says which scalar it is)")
-		}
-	default:
-		if p.Type == "boolean" || p.Type == "integer" || p.Type == "object" {
-			// type was already recovered from template structure (e.g. conditional or loop bound) or is an object
-		} else if baseParam != nil && baseParam.Type != "" {
-			p.Type = baseParam.Type
-		} else {
-			p.Type = "string"
-			lost = append(lost, "type (written as string)")
-		}
+	if typeLost != "" {
+		lost = append(lost, typeLost)
 	}
 
-	lost = append(lost, "default", "enum", "description")
+	if p.Default == "" {
+		lost = append(lost, "default")
+	}
+	lost = append(lost, "enum", "description")
 	report.Record(path, "without the XRD, "+joinLost(lost)+" could not be recovered (combine XRD and Composition into one file, or import XRD to complement)")
 }
 

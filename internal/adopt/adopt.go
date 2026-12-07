@@ -5,9 +5,11 @@ package adopt
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -613,13 +615,14 @@ func Adopt(manifest []byte, opts Options) (*blueprint.Blueprint, *LossReport, er
 
 	// 5. Parse Pipeline or Classic Resources
 	nameMapping := make(map[string]string)
+	tracker := newParamDefaultTracker(bp, xrdDoc != nil)
 	if pipeline, ok := spec["pipeline"].([]any); ok && len(pipeline) > 0 {
-		if err := parsePipelineComposition(pipeline, bp, opts, report, nameMapping, xrdDoc != nil); err != nil {
+		if err := parsePipelineCompositionWithTracker(pipeline, bp, opts, report, nameMapping, xrdDoc != nil, tracker); err != nil {
 			return nil, nil, err
 		}
 	} else if resources, ok := spec["resources"].([]any); ok && len(resources) > 0 {
 		patchSets, _ := spec["patchSets"].([]any)
-		if err := parseClassicComposition(resources, patchSets, bp, opts, report, nameMapping); err != nil {
+		if err := parseClassicCompositionWithTracker(resources, patchSets, bp, opts, report, nameMapping, tracker); err != nil {
 			return nil, nil, err
 		}
 	} else {
@@ -647,6 +650,10 @@ func Adopt(manifest []byte, opts Options) (*blueprint.Blueprint, *LossReport, er
 		}
 	}
 
+	if xrdDoc != nil {
+		tracker.reconcile(bp, report)
+	}
+
 	// Restore declared type and default for environment keys from annotation
 	for k, v := range annotatedEnvKeys {
 		bp.Spec.Environment[k] = v
@@ -668,7 +675,7 @@ func Adopt(manifest []byte, opts Options) (*blueprint.Blueprint, *LossReport, er
 	// No XRD alongside: the parameters above were inferred from their uses.
 	// Settle what the Composition proves and name the rest as lost.
 	if xrdDoc == nil {
-		applyXRDlessEvidence(bp, []map[string]any{compDoc}, synthesized, report, opts.BaseBlueprint, opts.Store)
+		applyXRDlessEvidenceWithDefaults(bp, []map[string]any{compDoc}, synthesized, report, opts.BaseBlueprint, opts.Store, tracker)
 	}
 
 	// Ensure EnvironmentConfigs is not left declared without any environment keys
@@ -1257,7 +1264,8 @@ func parseParameter(pName string, pObj map[string]any, isRequired bool, report *
 var (
 	reGoTemplateComment  = regexp.MustCompile(`(?s)\{\{-?\s*/\*.*?\*/\s*-?\}\}`)
 	reDefine             = regexp.MustCompile(`(?s)\{\{-?\s*define\s+"([^"]+)"\s*-?\}\}(.*?)\{\{-?\s*end\s*-?\}\}`)
-	reParamVar           = regexp.MustCompile(`\{\{-?\s*\(?\s*(?:default\s+(?:\([^)]+\)|["'][^"']*["']|\S+)\s+)?\(?\s*(?:(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.([a-zA-Z0-9_.-]+?)|index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+?)["'])\s*\)?(?:\s*\|\s*default\s+(?:\([^)]+\)|["'][^"']*["']|\S+))?(?:\s*\|\s*b64enc)?(?:\s*\|\s*quote)?\s*\)?(?:\s*\|\s*b64enc)?(?:\s*\|\s*quote)?\s*-?\}\}`)
+	reParamVar           = regexp.MustCompile(`\{\{-?\s*\(?\s*(?:default\s+(?P<preDefault>\([^)]+\)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|` + "`[^`]*`" + `|[^\s)|}]+)\s+)?\(?\s*(?:(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.(?P<dotParam>[a-zA-Z0-9_.-]+?)|index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["'](?P<idxParam>[a-zA-Z0-9_.-]+?)["'])\s*\)?(?:\s*\|\s*default\s+(?P<postDefault>\([^)]+\)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|` + "`[^`]*`" + `|[^\s)|}]+))?(?:\s*\|\s*b64enc)?(?:\s*\|\s*quote)?\s*\)?(?:\s*\|\s*b64enc)?(?:\s*\|\s*quote)?\s*-?\}\}`)
+	reDefaultExprRaw     = regexp.MustCompile(`(?:^|[\s(|])default\s+(\([^)]+\)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|` + "`[^`]*`" + `|[^\s)|}]+)`)
 	reEvidenceIndexSpec  = regexp.MustCompile(`\(?\s*index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']`)
 	reEnvVar             = regexp.MustCompile(`\{\{-?\s*\(?\s*(?:(?:default\s+(?:["'][^"']*["']|\S+)\s+)?\(?\s*(?:\$env\.([a-zA-Z0-9_.-]+?)|\(index\s+\$env\s+["']([a-zA-Z0-9_.-]+?)["']\)|index\s+\$env\s+["']([a-zA-Z0-9_.-]+?)["'])\s*\)?|ternary\s+(?:\$env\.([a-zA-Z0-9_.-]+?)|\(?\s*index\s+\$env\s+["']([a-zA-Z0-9_.-]+?)["']\s*\)?)\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?)\s*\)?(?:\s*\|\s*(?:b64enc|quote))*\s*\)?(?:\s*\|\s*(?:b64enc|quote))*\s*-?\}\}`)
 	reObservedStatus     = regexp.MustCompile(`\{\{-?\s*\(?\s*(?:\(index\s+(?:\$?[.]?observed(?:\.resources)?|\$observed)\s+["'\x60]([^"'\x60]+)["'\x60]\)|(?:\$?[.]?observed(?:\.resources)?|\$observed)\.([a-zA-Z0-9_-]+)|\(+\s*getComposedResource\s+(?:(?:\([^)]+\)|[^\s"'\x60\)]+)\s+["'\x60]([^"'\x60]+)["'\x60]|["'\x60]([^"'\x60]+)["'\x60]\s+(?:\([^)]+\)|[^\s"'\x60\)]+))\s*\)+)(?:\.resource)?\.(status(?:\.atProvider)?|metadata)\.([a-zA-Z0-9_.-]+?)\s*\)?(?:\s*\|\s*b64enc)?(?:\s*\|\s*quote)?\s*\)?(?:\s*\|\s*b64enc)?(?:\s*\|\s*quote)?\s*-?\}\}`)
@@ -1335,16 +1343,52 @@ func templateExists(bp *blueprint.Blueprint, name string) bool {
 	return ok
 }
 
-func matchParamVar(s string) string {
+var (
+	reParamVarPreDefaultIdx  = reParamVar.SubexpIndex("preDefault")
+	reParamVarDotParamIdx    = reParamVar.SubexpIndex("dotParam")
+	reParamVarIdxParamIdx    = reParamVar.SubexpIndex("idxParam")
+	reParamVarPostDefaultIdx = reParamVar.SubexpIndex("postDefault")
+)
+
+func matchParamVarWithDefault(s string) (paramName, rawDefault string, hasDefault bool) {
 	trimmed := strings.TrimSpace(s)
-	if m := reParamVar.FindStringSubmatch(trimmed); len(m) > 1 && m[0] == trimmed {
-		for i := 1; i < len(m); i++ {
-			if m[i] != "" {
-				return m[i]
-			}
-		}
+	m := reParamVar.FindStringSubmatch(trimmed)
+	if len(m) == 0 || m[0] != trimmed {
+		return "", "", false
 	}
-	return ""
+	if reParamVarDotParamIdx >= 0 && m[reParamVarDotParamIdx] != "" {
+		paramName = m[reParamVarDotParamIdx]
+	} else if reParamVarIdxParamIdx >= 0 && m[reParamVarIdxParamIdx] != "" {
+		paramName = m[reParamVarIdxParamIdx]
+	}
+	if paramName == "" {
+		return "", "", false
+	}
+	var pre, post string
+	if reParamVarPreDefaultIdx >= 0 {
+		pre = strings.TrimSpace(m[reParamVarPreDefaultIdx])
+	}
+	if reParamVarPostDefaultIdx >= 0 {
+		post = strings.TrimSpace(m[reParamVarPostDefaultIdx])
+	}
+	switch {
+	case pre != "" && post != "":
+		if pre == post {
+			return paramName, pre, true
+		}
+		return paramName, pre + " | " + post, true
+	case pre != "":
+		return paramName, pre, true
+	case post != "":
+		return paramName, post, true
+	default:
+		return paramName, "", false
+	}
+}
+
+func matchParamVar(s string) string {
+	paramName, _, _ := matchParamVarWithDefault(s)
+	return paramName
 }
 
 func matchEnvVar(s string) string {
@@ -1909,6 +1953,17 @@ func isUnsupportedEngine(fnName, stepName string, opts Options) bool {
 }
 
 func parsePipelineComposition(pipeline []any, bp *blueprint.Blueprint, opts Options, report *LossReport, nameMapping map[string]string, hasXRD bool) error {
+	tracker := newParamDefaultTracker(bp, hasXRD)
+	if err := parsePipelineCompositionWithTracker(pipeline, bp, opts, report, nameMapping, hasXRD, tracker); err != nil {
+		return err
+	}
+	if hasXRD {
+		tracker.reconcile(bp, report)
+	}
+	return nil
+}
+
+func parsePipelineCompositionWithTracker(pipeline []any, bp *blueprint.Blueprint, opts Options, report *LossReport, nameMapping map[string]string, hasXRD bool, tracker *paramDefaultTracker) error {
 	type parsedStep struct {
 		step       blueprint.PipelineStep
 		pkgAssumed bool
@@ -1951,7 +2006,7 @@ func parsePipelineComposition(pipeline []any, bp *blueprint.Blueprint, opts Opti
 			}
 
 			if tmpl != "" {
-				if err := parseGoTemplateBody(tmpl, bp, opts, report, nameMapping); err != nil {
+				if err := parseGoTemplateBodyWithTracker(tmpl, bp, opts, report, nameMapping, tracker); err != nil {
 					return fmt.Errorf("parse go template: %w", err)
 				}
 			} else if isFileSystem {
@@ -1974,7 +2029,7 @@ func parsePipelineComposition(pipeline []any, bp *blueprint.Blueprint, opts Opti
 					}
 					report.Record("fileSystem.dir", reason)
 				} else {
-					if err := parseGoTemplateBody(combinedTmpl, bp, opts, report, nameMapping); err != nil {
+					if err := parseGoTemplateBodyWithTracker(combinedTmpl, bp, opts, report, nameMapping, tracker); err != nil {
 						return fmt.Errorf("parse go template: %w", err)
 					}
 				}
@@ -1985,7 +2040,7 @@ func parsePipelineComposition(pipeline []any, bp *blueprint.Blueprint, opts Opti
 			if input != nil {
 				patchSets, _ := input["patchSets"].([]any)
 				if resources, ok := input["resources"].([]any); ok {
-					if err := parseClassicComposition(resources, patchSets, bp, opts, report, nameMapping); err != nil {
+					if err := parseClassicCompositionWithTracker(resources, patchSets, bp, opts, report, nameMapping, tracker); err != nil {
 						return fmt.Errorf("parse patch-and-transform resources: %w", err)
 					}
 				}
@@ -2612,16 +2667,13 @@ func extractForEachGuard(text string, bp *blueprint.Blueprint, report *LossRepor
 				return ""
 			}
 			ensureParamDeclaredTyped(bp, pName, "integer")
-			if defVal := extractForEachDefault(m[0]); defVal != "" {
-				ensureParamDefault(bp, pName, defVal)
-			}
 			return fmt.Sprintf("params.%s", pName)
 		}
 	}
 	return ""
 }
 
-func parseGoTemplateBody(tmpl string, bp *blueprint.Blueprint, opts Options, report *LossReport, nameMapping map[string]string) error {
+func parseGoTemplateBodyWithTracker(tmpl string, bp *blueprint.Blueprint, opts Options, report *LossReport, nameMapping map[string]string, tracker *paramDefaultTracker) error {
 	tmpl = stripGoTemplateComments(tmpl)
 
 	// 0. Validate Go template syntax (actions must be balanced and well-formed)
@@ -2648,6 +2700,7 @@ func parseGoTemplateBody(tmpl string, bp *blueprint.Blueprint, opts Options, rep
 		if strings.HasPrefix(strings.TrimSpace(body), "/*") {
 			continue
 		}
+		scanTemplateActionDefaults(action[0], body, tracker)
 		for _, m := range reEvidenceAnySpec.FindAllStringSubmatch(body, -1) {
 			pName := m[1]
 			if isValidParamIdentifier(pName) {
@@ -2697,9 +2750,6 @@ func parseGoTemplateBody(tmpl string, bp *blueprint.Blueprint, opts Options, rep
 			}
 			if pName != "" && isFlatParamIdentifier(pName) {
 				ensureParamDeclaredTyped(bp, pName, "integer")
-				if defVal := extractForEachDefault(m[0]); defVal != "" {
-					ensureParamDefault(bp, pName, defVal)
-				}
 			}
 		}
 		if m := reForEachEnvLoop.FindStringSubmatch(action[0]); len(m) >= 2 {
@@ -2917,7 +2967,7 @@ func parseGoTemplateBody(tmpl string, bp *blueprint.Blueprint, opts Options, rep
 		var chunkCompResNames []string
 		for _, doc := range docs {
 			ScrubDocument(doc, "", report)
-			res := resourceFromMap(doc, opts, placeholderTable, report, nameMapping, bp)
+			res := resourceFromMap(doc, opts, placeholderTable, report, nameMapping, bp, tracker)
 			if res == nil {
 				target := identifyChunkTarget(chunk)
 				if docKind, _ := doc["kind"].(string); docKind != "" {
@@ -2931,7 +2981,7 @@ func parseGoTemplateBody(tmpl string, bp *blueprint.Blueprint, opts Options, rep
 			}
 			if forEach != "" {
 				res.ForEach = forEach
-				normalizeLoopedMetadataName(res, nameMapping, bp)
+				normalizeLoopedMetadataName(res, nameMapping, bp, tracker)
 			}
 
 			origName := res.Name
@@ -3120,7 +3170,7 @@ func summarizeElseLines(elseLines []indexedLine) string {
 	return summary
 }
 
-func normalizeLoopedMetadataName(res *blueprint.Resource, nameMapping map[string]string, bp *blueprint.Blueprint) {
+func normalizeLoopedMetadataName(res *blueprint.Resource, nameMapping map[string]string, bp *blueprint.Blueprint, tracker *paramDefaultTracker) {
 	if res == nil || res.ForEach == "" {
 		return
 	}
@@ -3155,8 +3205,9 @@ func normalizeLoopedMetadataName(res *blueprint.Resource, nameMapping map[string
 			return
 		}
 		wrapped := "{{ " + arg + " }}"
-		if pName := matchParamVar(wrapped); pName != "" && isValidParamIdentifier(pName) {
+		if pName, rawDef, hasDef := matchParamVarWithDefault(wrapped); pName != "" && isValidParamIdentifier(pName) {
 			res.Fields["metadata.name"] = blueprint.Field{From: "params." + pName}
+			recordParamWireDefault(tracker, pName, fmt.Sprintf("resource.%s.fields.metadata.name", res.Name), rawDef, hasDef)
 			return
 		}
 		if key := matchEnvVar(wrapped); key != "" && isFlatParamIdentifier(key) {
@@ -3316,6 +3367,10 @@ func isAdoptMapField(fieldPath string) bool {
 }
 
 func parseClassicComposition(resources []any, patchSets []any, bp *blueprint.Blueprint, opts Options, report *LossReport, nameMapping map[string]string) error {
+	return parseClassicCompositionWithTracker(resources, patchSets, bp, opts, report, nameMapping, nil)
+}
+
+func parseClassicCompositionWithTracker(resources []any, patchSets []any, bp *blueprint.Blueprint, opts Options, report *LossReport, nameMapping map[string]string, tracker *paramDefaultTracker) error {
 	patchSetsMap := make(map[string][]any)
 	for _, psRaw := range patchSets {
 		if psMap, ok := psRaw.(map[string]any); ok {
@@ -3342,7 +3397,7 @@ func parseClassicComposition(resources []any, patchSets []any, bp *blueprint.Blu
 			continue
 		}
 
-		res := resourceFromMap(base, opts, nil, report, nameMapping, bp)
+		res := resourceFromMap(base, opts, nil, report, nameMapping, bp, tracker)
 		if res == nil {
 			continue
 		}
@@ -3403,6 +3458,7 @@ func parseClassicComposition(resources []any, patchSets []any, bp *blueprint.Blu
 		bp.Spec.Resources = append(bp.Spec.Resources, *res)
 		_ = resIdx
 	}
+	markPatchParamsUnDefaulted(resources, patchSetsMap, tracker)
 	return nil
 }
 
@@ -3796,6 +3852,424 @@ func extractForEachDefault(text string) string {
 	return ""
 }
 
+func lookupParam(bp *blueprint.Blueprint, paramPath string) (blueprint.Parameter, bool) {
+	if bp == nil || bp.Spec.XRD.Parameters == nil || paramPath == "" {
+		return blueprint.Parameter{}, false
+	}
+	parts := strings.Split(paramPath, ".")
+	props := bp.Spec.XRD.Parameters
+	for i, part := range parts {
+		p, exists := props[part]
+		if !exists {
+			return blueprint.Parameter{}, false
+		}
+		if i == len(parts)-1 {
+			return p, true
+		}
+		if p.Properties == nil {
+			return blueprint.Parameter{}, false
+		}
+		props = p.Properties
+	}
+	return blueprint.Parameter{}, false
+}
+
+func setParamDefault(bp *blueprint.Blueprint, paramPath, defVal string) {
+	ensureParamDefault(bp, paramPath, defVal)
+}
+
+type inlineParamDefaultUse struct {
+	reportPath string
+	rawDefault string
+}
+
+type paramDefaultTracker struct {
+	hasXRD      bool
+	xrdDefaults map[string]string
+	uses        map[string][]inlineParamDefaultUse
+	unDefaulted map[string]bool
+}
+
+func newParamDefaultTracker(bp *blueprint.Blueprint, hasXRD bool) *paramDefaultTracker {
+	t := &paramDefaultTracker{
+		hasXRD:      hasXRD,
+		xrdDefaults: make(map[string]string),
+		uses:        make(map[string][]inlineParamDefaultUse),
+		unDefaulted: make(map[string]bool),
+	}
+	if hasXRD && bp != nil && bp.Spec.XRD.Parameters != nil {
+		snapshotXRDDefaults(bp.Spec.XRD.Parameters, "", t.xrdDefaults)
+	}
+	return t
+}
+
+func snapshotXRDDefaults(props map[string]blueprint.Parameter, prefix string, out map[string]string) {
+	for k, p := range props {
+		path := k
+		if prefix != "" {
+			path = prefix + "." + k
+		}
+		out[path] = p.Default
+		if len(p.Properties) > 0 {
+			snapshotXRDDefaults(p.Properties, path, out)
+		}
+	}
+}
+
+func (t *paramDefaultTracker) recordUse(paramPath, reportPath, rawDefault string) {
+	if t == nil || paramPath == "" {
+		return
+	}
+	t.uses[paramPath] = append(t.uses[paramPath], inlineParamDefaultUse{
+		reportPath: reportPath,
+		rawDefault: rawDefault,
+	})
+}
+
+func (t *paramDefaultTracker) markUnDefaulted(paramPath string) {
+	if t == nil || paramPath == "" {
+		return
+	}
+	t.unDefaulted[paramPath] = true
+}
+
+func recordParamWireDefault(tracker *paramDefaultTracker, pName, reportPath, rawDef string, hasDef bool) {
+	if tracker == nil || pName == "" {
+		return
+	}
+	if hasDef {
+		tracker.recordUse(pName, reportPath, rawDef)
+	} else {
+		tracker.markUnDefaulted(pName)
+	}
+}
+
+func extractDefaultExprRaw(text string) (string, bool) {
+	m := reDefaultExprRaw.FindStringSubmatch(text)
+	if len(m) < 2 || strings.TrimSpace(m[1]) == "" {
+		return "", false
+	}
+	return strings.TrimSpace(m[1]), true
+}
+
+func parseTemplateDefaultLiteral(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", false
+	}
+	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+		unq, err := strconv.Unquote(raw)
+		if err != nil || checkScalarClean(unq) != nil {
+			return "", false
+		}
+		return unq, true
+	}
+	if len(raw) >= 2 && raw[0] == '`' && raw[len(raw)-1] == '`' {
+		unq, err := strconv.Unquote(raw)
+		if err != nil || checkScalarClean(unq) != nil {
+			return "", false
+		}
+		return unq, true
+	}
+	if len(raw) >= 2 && raw[0] == '\'' && raw[len(raw)-1] == '\'' {
+		unq := raw[1 : len(raw)-1]
+		if checkScalarClean(unq) != nil {
+			return "", false
+		}
+		return unq, true
+	}
+	if raw == "true" || raw == "false" {
+		return raw, true
+	}
+	if _, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		return raw, true
+	}
+	if !strings.Contains(raw, "_") {
+		if v, err := strconv.ParseFloat(raw, 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) {
+			return raw, true
+		}
+	}
+	return "", false
+}
+
+func isDefaultCompatibleWithParam(val string, p blueprint.Parameter) bool {
+	if val == "" || checkScalarClean(val) != nil {
+		return false
+	}
+	switch p.Type {
+	case "object", "array":
+		return false
+	case "boolean":
+		if val != "true" && val != "false" {
+			return false
+		}
+	case "integer":
+		if _, err := strconv.ParseInt(val, 10, 64); err != nil {
+			return false
+		}
+	case "number":
+		if strings.Contains(val, "_") {
+			return false
+		}
+		v, err := strconv.ParseFloat(val, 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+			return false
+		}
+	case "string", "":
+	default:
+		return false
+	}
+	if len(p.Enum) > 0 && !slices.Contains(p.Enum, val) {
+		return false
+	}
+	return true
+}
+
+func defaultsEqualForParam(a, b, paramType string) bool {
+	if a == b {
+		return true
+	}
+	switch paramType {
+	case "integer":
+		ia, erra := strconv.ParseInt(a, 10, 64)
+		ib, errb := strconv.ParseInt(b, 10, 64)
+		return erra == nil && errb == nil && ia == ib
+	case "number":
+		fa, erra := strconv.ParseFloat(a, 64)
+		fb, errb := strconv.ParseFloat(b, 64)
+		return erra == nil && errb == nil && !math.IsNaN(fa) && !math.IsNaN(fb) && fa == fb
+	}
+	return false
+}
+
+func (t *paramDefaultTracker) reconcile(bp *blueprint.Blueprint, report *LossReport) {
+	if t == nil || bp == nil {
+		return
+	}
+	paramNames := make([]string, 0, len(t.uses))
+	for pName := range t.uses {
+		paramNames = append(paramNames, pName)
+	}
+	sort.Strings(paramNames)
+
+	for _, pName := range paramNames {
+		uses := t.uses[pName]
+		if len(uses) == 0 {
+			continue
+		}
+		p, exists := lookupParam(bp, pName)
+		if !exists {
+			continue
+		}
+		xrdDefault, hadXRDParam := t.xrdDefaults[pName]
+		hasExistingXRDDefault := t.hasXRD && hadXRDParam && xrdDefault != ""
+
+		if hasExistingXRDDefault {
+			for _, u := range uses {
+				val, ok := parseTemplateDefaultLiteral(u.rawDefault)
+				if !ok {
+					if report != nil {
+						report.Record(u.reportPath, fmt.Sprintf("inline default %s for parameter %q cannot be represented as a static scalar Parameter.Default (XRD default is %q)", u.rawDefault, pName, xrdDefault))
+					}
+					continue
+				}
+				if val == "" || !isDefaultCompatibleWithParam(val, p) {
+					if report != nil {
+						report.Record(u.reportPath, fmt.Sprintf("inline default %s for parameter %q is incompatible with parameter type %q (XRD default is %q)", u.rawDefault, pName, p.Type, xrdDefault))
+					}
+					continue
+				}
+				if !defaultsEqualForParam(val, xrdDefault, p.Type) && report != nil {
+					report.Record(u.reportPath, fmt.Sprintf("inline default %q for parameter %q differs from XRD default %q", val, pName, xrdDefault))
+				}
+			}
+			continue
+		}
+
+		if p.Type == "object" || p.Type == "array" {
+			if report != nil {
+				for _, u := range uses {
+					report.Record(u.reportPath, fmt.Sprintf("inline default %s for parameter %q cannot be stored as Parameter.Default on type %q", u.rawDefault, pName, p.Type))
+				}
+			}
+			continue
+		}
+
+		if t.unDefaulted[pName] {
+			if report != nil {
+				for _, u := range uses {
+					report.Record(u.reportPath, fmt.Sprintf("inline default %s for parameter %q cannot be promoted to Parameter.Default because another reference uses %q without a default", u.rawDefault, pName, pName))
+				}
+			}
+			continue
+		}
+
+		var candidate string
+		allAgree := true
+		for _, u := range uses {
+			val, ok := parseTemplateDefaultLiteral(u.rawDefault)
+			if !ok || val == "" || !isDefaultCompatibleWithParam(val, p) {
+				allAgree = false
+				break
+			}
+			if candidate == "" {
+				candidate = val
+			} else if !defaultsEqualForParam(val, candidate, p.Type) {
+				allAgree = false
+				break
+			}
+		}
+
+		if allAgree && candidate != "" {
+			setParamDefault(bp, pName, candidate)
+			continue
+		}
+
+		if report != nil {
+			for _, u := range uses {
+				val, ok := parseTemplateDefaultLiteral(u.rawDefault)
+				switch {
+				case !ok:
+					report.Record(u.reportPath, fmt.Sprintf("inline default %s for parameter %q cannot be represented as a static scalar Parameter.Default", u.rawDefault, pName))
+				case val == "":
+					report.Record(u.reportPath, fmt.Sprintf("inline default %s for parameter %q cannot be represented as Parameter.Default (empty string defaults are unset in blueprint)", u.rawDefault, pName))
+				case !isDefaultCompatibleWithParam(val, p):
+					report.Record(u.reportPath, fmt.Sprintf("inline default %s for parameter %q is incompatible with parameter schema (type %q)", u.rawDefault, pName, p.Type))
+				default:
+					report.Record(u.reportPath, fmt.Sprintf("inline default %s for parameter %q conflicts with another inline default on the same parameter", u.rawDefault, pName))
+				}
+			}
+		}
+	}
+}
+
+func scanTemplateActionDefaults(rawAction, body string, tracker *paramDefaultTracker) {
+	if tracker == nil {
+		return
+	}
+	if strings.HasPrefix(strings.TrimSpace(body), "/*") {
+		return
+	}
+
+	scanHasKeyGuards(body, func(pName string) {
+		if isValidParamIdentifier(pName) {
+			tracker.markUnDefaulted(pName)
+		}
+	})
+
+	if pName, _, hasDef := matchParamVarWithDefault(rawAction); pName != "" {
+		if !hasDef && isValidParamIdentifier(pName) {
+			tracker.markUnDefaulted(pName)
+		}
+		return
+	}
+
+	if m := reForEachLoop.FindStringSubmatch(rawAction); len(m) >= 2 {
+		pName := m[1]
+		if pName == "" && len(m) >= 3 {
+			pName = m[2]
+		}
+		if pName != "" && isFlatParamIdentifier(pName) {
+			if rawDef, hasDef := extractDefaultExprRaw(m[0]); hasDef {
+				tracker.recordUse(pName, "template.forEach."+pName, rawDef)
+			} else {
+				tracker.markUnDefaulted(pName)
+			}
+		}
+		return
+	}
+
+	for _, re := range []*regexp.Regexp{
+		reWhenIfEq,
+		reWhenIfNe,
+		reWhenIfEqRev,
+		reWhenIfNeRev,
+		reWhenIfBoolEq,
+		reWhenIfBoolEqRev,
+		reWhenIfBoolNe,
+		reWhenIfBoolNeRev,
+		reWhenIfDefault,
+		reWhenIfSimple,
+	} {
+		if m := re.FindStringSubmatch(rawAction); len(m) >= 2 {
+			var pName string
+			if re == reWhenIfEqRev || re == reWhenIfNeRev {
+				if len(m) >= 3 {
+					pName = m[2]
+				}
+				if pName == "" && len(m) >= 4 {
+					pName = m[3]
+				}
+			} else {
+				pName = m[1]
+				if pName == "" && len(m) >= 3 {
+					pName = m[2]
+				}
+			}
+			if pName != "" && isFlatParamIdentifier(pName) {
+				if rawDef, hasDef := extractDefaultExprRaw(rawAction); hasDef {
+					tracker.recordUse(pName, "template.when."+pName, rawDef)
+				} else {
+					tracker.markUnDefaulted(pName)
+				}
+			}
+			return
+		}
+	}
+
+	for _, m := range reEvidenceAnySpec.FindAllStringSubmatch(body, -1) {
+		if isValidParamIdentifier(m[1]) {
+			tracker.markUnDefaulted(m[1])
+		}
+	}
+	for _, m := range reEvidenceIndexSpec.FindAllStringSubmatch(body, -1) {
+		if isValidParamIdentifier(m[1]) {
+			tracker.markUnDefaulted(m[1])
+		}
+	}
+}
+
+func markPatchParamsUnDefaulted(resources []any, patchSetsMap map[string][]any, tracker *paramDefaultTracker) {
+	if tracker == nil {
+		return
+	}
+	scanPatchList := func(patches []any) {
+		for _, raw := range patches {
+			pMap, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			pType, _ := pMap["type"].(string)
+			if pType != "" && pType != "FromCompositeFieldPath" {
+				continue
+			}
+			fromPath, _ := pMap["fromFieldPath"].(string)
+			var pName string
+			switch {
+			case strings.HasPrefix(fromPath, "spec.parameters."):
+				pName = strings.TrimPrefix(fromPath, "spec.parameters.")
+			case strings.HasPrefix(fromPath, "spec."):
+				pName = strings.TrimPrefix(fromPath, "spec.")
+			}
+			if pName != "" && !isReservedCompositeField(pName) && isValidParamIdentifier(pName) {
+				tracker.markUnDefaulted(pName)
+			}
+		}
+	}
+	for _, patches := range patchSetsMap {
+		scanPatchList(patches)
+	}
+	for _, resRaw := range resources {
+		resMap, ok := resRaw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if patches, ok := resMap["patches"].([]any); ok {
+			scanPatchList(patches)
+		}
+	}
+}
+
 func ensureParamDefault(bp *blueprint.Blueprint, paramPath string, defVal string) {
 	if bp == nil || bp.Spec.XRD.Parameters == nil || defVal == "" {
 		return
@@ -3890,7 +4364,7 @@ func ensureEnvDeclared(bp *blueprint.Blueprint, envKey, typ string) {
 	}
 }
 
-func resourceFromMap(m map[string]any, opts Options, placeholders []string, report *LossReport, nameMapping map[string]string, bp *blueprint.Blueprint) *blueprint.Resource {
+func resourceFromMap(m map[string]any, opts Options, placeholders []string, report *LossReport, nameMapping map[string]string, bp *blueprint.Blueprint, tracker *paramDefaultTracker) *blueprint.Resource {
 	kind, _ := m["kind"].(string)
 	if kind == "" {
 		return nil
@@ -3948,15 +4422,18 @@ func resourceFromMap(m map[string]any, opts Options, placeholders []string, repo
 				}
 				trimmed := strings.TrimSpace(rawStr)
 				_ = trimmed
-				if pName := matchParamVar(rawStr); pName != "" {
+				if pName, rawDef, hasDef := matchParamVarWithDefault(rawStr); pName != "" {
+					annReportPath := fmt.Sprintf("resource.%s.annotations[%s]", res.Name, rawK)
 					if isWholeObjectParam(bp, pName) {
+						recordParamWireDefault(tracker, pName, annReportPath, rawDef, hasDef)
 						if report != nil {
 							report.Record("resource."+res.Name+".metadata.annotations."+rawK, fmt.Sprintf("unsupported whole-object parameter wire from %q; wire individual object members instead", pName))
 						}
 					} else if isValidParamIdentifier(pName) {
 						res.Annotations[rawK] = blueprint.Field{From: "params." + pName}
+						recordParamWireDefault(tracker, pName, annReportPath, rawDef, hasDef)
 					} else {
-						report.Record(fmt.Sprintf("resource.%s.annotations[%s]", res.Name, rawK), "invalid parameter reference")
+						report.Record(annReportPath, "invalid parameter reference")
 					}
 				} else if key := matchEnvVar(rawStr); key != "" {
 					if isFlatParamIdentifier(key) {
@@ -4023,7 +4500,7 @@ func resourceFromMap(m map[string]any, opts Options, placeholders []string, repo
 		}
 		if len(otherMeta) > 0 {
 			if isNative {
-				extractFields("metadata", otherMeta, res.Fields, placeholders, res.Name, report, nameMapping, bp, isNative, knownFields)
+				extractFields("metadata", otherMeta, res.Fields, placeholders, res.Name, report, nameMapping, bp, isNative, knownFields, tracker)
 			} else {
 				keys := make([]string, 0, len(otherMeta))
 				for k := range otherMeta {
@@ -4061,14 +4538,14 @@ func resourceFromMap(m map[string]any, opts Options, placeholders []string, repo
 		otherTop[k] = v
 	}
 	if len(otherTop) > 0 {
-		extractFields("", otherTop, res.Fields, placeholders, res.Name, report, nameMapping, bp, isNative, knownFields)
+		extractFields("", otherTop, res.Fields, placeholders, res.Name, report, nameMapping, bp, isNative, knownFields, tracker)
 	}
 
 	// Extract spec fields
 	if spec, ok := m["spec"].(map[string]any); ok {
 		if !isNative {
 			if forProvider, ok := spec["forProvider"].(map[string]any); ok {
-				extractFields("", forProvider, res.Fields, placeholders, res.Name, report, nameMapping, bp, isNative, knownFields)
+				extractFields("", forProvider, res.Fields, placeholders, res.Name, report, nameMapping, bp, isNative, knownFields, tracker)
 			}
 			if initProvider, ok := spec["initProvider"].(map[string]any); ok {
 				initKeys := make([]string, 0, len(initProvider))
@@ -4106,23 +4583,25 @@ func resourceFromMap(m map[string]any, opts Options, placeholders []string, repo
 						pcrName, _ := pcrMap["name"].(string)
 						pcrKind, _ := pcrMap["kind"].(string)
 						pcrNameUnmasked := unmaskString(pcrName, placeholders)
-						if (pcrNameUnmasked == "{{ $spec.providerName }}" || pcrNameUnmasked == "{{ .spec.providerName }}" || matchParamVar(pcrNameUnmasked) == "providerName") &&
+						pName, rawDef, hasDef := matchParamVarWithDefault(pcrNameUnmasked)
+						if (pcrNameUnmasked == "{{ $spec.providerName }}" || pcrNameUnmasked == "{{ .spec.providerName }}" || pName == "providerName") &&
 							(pcrKind == "ClusterProviderConfig" || pcrKind == "") {
+							recordParamWireDefault(tracker, "providerName", fmt.Sprintf("resource.%s.envelope.providerConfigRef.name", res.Name), rawDef, hasDef)
 							continue
 						}
 					}
 				}
-				extractEnvelopeFields("", map[string]any{k: v}, res.Envelope, placeholders, res.Name, report, nameMapping, bp)
+				extractEnvelopeFields("", map[string]any{k: v}, res.Envelope, placeholders, res.Name, report, nameMapping, bp, tracker)
 			}
 		} else {
-			extractFields("spec", spec, res.Fields, placeholders, res.Name, report, nameMapping, bp, isNative, knownFields)
+			extractFields("spec", spec, res.Fields, placeholders, res.Name, report, nameMapping, bp, isNative, knownFields, tracker)
 		}
 	}
 
 	return res
 }
 
-func extractEnvelopeFields(prefix string, obj map[string]any, out map[string]blueprint.Field, placeholders []string, resName string, report *LossReport, nameMapping map[string]string, bp *blueprint.Blueprint) {
+func extractEnvelopeFields(prefix string, obj map[string]any, out map[string]blueprint.Field, placeholders []string, resName string, report *LossReport, nameMapping map[string]string, bp *blueprint.Blueprint, tracker *paramDefaultTracker) {
 	keys := make([]string, 0, len(obj))
 	for k := range obj {
 		keys = append(keys, k)
@@ -4145,7 +4624,7 @@ func extractEnvelopeFields(prefix string, obj map[string]any, out map[string]blu
 		}
 		switch val := v.(type) {
 		case map[string]any:
-			extractEnvelopeFields(path, val, out, placeholders, resName, report, nameMapping, bp)
+			extractEnvelopeFields(path, val, out, placeholders, resName, report, nameMapping, bp, tracker)
 		case []any, []string:
 			var sliceItems []any
 			if sList, ok := val.([]string); ok {
@@ -4211,15 +4690,18 @@ func extractEnvelopeFields(prefix string, obj map[string]any, out map[string]blu
 				}
 				continue
 			}
-			if pName := matchParamVar(rawStr); pName != "" {
+			if pName, rawDef, hasDef := matchParamVarWithDefault(rawStr); pName != "" {
+				envReportPath := fmt.Sprintf("resource.%s.envelope.%s", resName, path)
 				if isWholeObjectParamForFields(bp, pName, path, out, nil) {
+					recordParamWireDefault(tracker, pName, envReportPath, rawDef, hasDef)
 					if report != nil {
 						report.Record("resource."+resName+".spec."+path, fmt.Sprintf("unsupported whole-object parameter wire from %q; wire individual object members instead", pName))
 					}
 				} else if isValidParamIdentifier(pName) {
 					out[path] = blueprint.Field{From: "params." + pName}
+					recordParamWireDefault(tracker, pName, envReportPath, rawDef, hasDef)
 				} else if report != nil {
-					report.Record(fmt.Sprintf("resource.%s.envelope.%s", resName, path), "invalid parameter reference")
+					report.Record(envReportPath, "invalid parameter reference")
 				}
 			} else if key := matchEnvVar(rawStr); key != "" {
 				if isFlatParamIdentifier(key) {
@@ -4396,7 +4878,7 @@ func isMapField(leaves []schema.Leaf, path string) bool {
 	return false
 }
 
-func extractFields(prefix string, obj map[string]any, out map[string]blueprint.Field, placeholders []string, resName string, report *LossReport, nameMapping map[string]string, bp *blueprint.Blueprint, isNative bool, knownFields map[string]*schema.Node) {
+func extractFields(prefix string, obj map[string]any, out map[string]blueprint.Field, placeholders []string, resName string, report *LossReport, nameMapping map[string]string, bp *blueprint.Blueprint, isNative bool, knownFields map[string]*schema.Node, tracker *paramDefaultTracker) {
 	keys := make([]string, 0, len(obj))
 	for k := range obj {
 		keys = append(keys, k)
@@ -4427,7 +4909,7 @@ func extractFields(prefix string, obj map[string]any, out map[string]blueprint.F
 		}
 		switch val := v.(type) {
 		case map[string]any:
-			extractFields(path, val, out, placeholders, resName, report, nameMapping, bp, isNative, knownFields)
+			extractFields(path, val, out, placeholders, resName, report, nameMapping, bp, isNative, knownFields, tracker)
 		case string:
 			rawStr := unmaskString(val, placeholders)
 			if err := checkScalarClean(rawStr); err != nil {
@@ -4436,8 +4918,10 @@ func extractFields(prefix string, obj map[string]any, out map[string]blueprint.F
 				continue
 			}
 			trimmed := strings.TrimSpace(rawStr)
-			if pName := matchParamVar(rawStr); pName != "" {
+			if pName, rawDef, hasDef := matchParamVarWithDefault(rawStr); pName != "" {
+				fieldReportPath := fmt.Sprintf("resource.%s.fields.%s", resName, path)
 				if isWholeObjectParamForFields(bp, pName, path, out, knownFields) {
+					recordParamWireDefault(tracker, pName, fieldReportPath, rawDef, hasDef)
 					if report != nil {
 						report.Record("resource."+resName+".spec."+path, fmt.Sprintf("unsupported whole-object parameter wire from %q; wire individual object members instead", pName))
 					}
@@ -4446,8 +4930,9 @@ func extractFields(prefix string, obj map[string]any, out map[string]blueprint.F
 					if isAdoptMapFieldWithSchema(path, knownFields) {
 						ensureParamDeclaredTyped(bp, pName, "object")
 					}
+					recordParamWireDefault(tracker, pName, fieldReportPath, rawDef, hasDef)
 				} else {
-					report.Record(fmt.Sprintf("resource.%s.fields.%s", resName, path), "invalid parameter reference")
+					report.Record(fieldReportPath, "invalid parameter reference")
 				}
 			} else if key := matchEnvVar(rawStr); key != "" {
 				if isFlatParamIdentifier(key) {
@@ -4491,7 +4976,7 @@ func extractFields(prefix string, obj map[string]any, out map[string]blueprint.F
 				elemPath := fmt.Sprintf("%s[%d]", path, elemIdx)
 				switch elemVal := item.(type) {
 				case map[string]any:
-					extractFields(elemPath, elemVal, out, placeholders, resName, report, nameMapping, bp, isNative, knownFields)
+					extractFields(elemPath, elemVal, out, placeholders, resName, report, nameMapping, bp, isNative, knownFields, tracker)
 				case string:
 					rawStr := unmaskString(elemVal, placeholders)
 					if err := checkScalarClean(rawStr); err != nil {
@@ -4500,15 +4985,18 @@ func extractFields(prefix string, obj map[string]any, out map[string]blueprint.F
 						continue
 					}
 					trimmed := strings.TrimSpace(rawStr)
-					if pName := matchParamVar(rawStr); pName != "" {
+					if pName, rawDef, hasDef := matchParamVarWithDefault(rawStr); pName != "" {
+						elemReportPath := fmt.Sprintf("resource.%s.fields.%s", resName, elemPath)
 						if isWholeObjectParamForFields(bp, pName, elemPath, out, knownFields) {
+							recordParamWireDefault(tracker, pName, elemReportPath, rawDef, hasDef)
 							if report != nil {
 								report.Record("resource."+resName+".spec."+elemPath, fmt.Sprintf("unsupported whole-object parameter wire from %q; wire individual object members instead", pName))
 							}
 						} else if isValidParamIdentifier(pName) {
 							out[elemPath] = blueprint.Field{From: "params." + pName}
+							recordParamWireDefault(tracker, pName, elemReportPath, rawDef, hasDef)
 						} else {
-							report.Record(fmt.Sprintf("resource.%s.fields.%s", resName, elemPath), "invalid parameter reference")
+							report.Record(elemReportPath, "invalid parameter reference")
 						}
 					} else if key := matchEnvVar(rawStr); key != "" {
 						if isFlatParamIdentifier(key) {
