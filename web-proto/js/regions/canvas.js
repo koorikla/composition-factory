@@ -329,6 +329,36 @@ function isRefFieldPath(p) {
   return /Ref(\.name)?$|Refs(\[\d+\])?(\.name)?$/i.test(p);
 }
 
+function hasSetFieldValue(f) {
+  if (!f || typeof f !== "object") return false;
+  return !!(
+    (typeof f.from === "string" && f.from) ||
+    (typeof f.raw === "string" && f.raw) ||
+    (typeof f.value === "string" && f.value)
+  );
+}
+
+/** Match Inspector's effective requiredness: requiredChain, or every ancestor branch is active. */
+function isFieldEffectivelyRequired(sf, res) {
+  if (!sf) return false;
+  if (sf.branch) return true;
+  if (!sf.required && !sf.requiredChain) return false;
+  if (sf.requiredChain) return true;
+  const parts = sf.path.split(".");
+  const resFields = (res && res.fields) || {};
+  for (let i = 1; i < parts.length; i++) {
+    const ancestor = parts.slice(0, i).join(".");
+    const hasSet = Object.keys(resFields).some(function (k) {
+      if (k === ancestor || k.startsWith(ancestor + ".") || k.startsWith(ancestor + "[")) {
+        return hasSetFieldValue(resFields[k]);
+      }
+      return false;
+    });
+    if (!hasSet) return false;
+  }
+  return true;
+}
+
 const STATUS_SEGMENT_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
 function isValidStatusPath(p) {
@@ -553,7 +583,7 @@ function resourceCardHTML(d, r, sel) {
         dot = "var(--shared)";
       }
     }
-    const isFieldReq = !!(sf && (sf.required || sf.requiredChain));
+    const isFieldReq = isFieldEffectivelyRequired(sf, r);
     let optWarn = false;
     if (isFieldReq && parsed && parsed.kind === "param") {
       const pObj = (d.spec.xrd && d.spec.xrd.parameters && d.spec.xrd.parameters[parsed.param]) || {};
@@ -561,7 +591,7 @@ function resourceCardHTML(d, r, sel) {
         optWarn = true;
       }
     }
-    let title = p + (sf ? " \u00b7 " + sf.type + (sf.required ? " \u00b7 required" : "") : "") +
+    let title = p + (sf ? " \u00b7 " + sf.type + (isFieldReq ? " \u00b7 required" : "") : "") +
       (sf && sf.description ? "\n" + sf.description : "");
     if (parsed) {
       if (parsed.kind === "status") {

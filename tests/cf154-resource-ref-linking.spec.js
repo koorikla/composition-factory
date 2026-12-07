@@ -46,16 +46,17 @@ test.describe('CF-154 — Linking two managed resources (bucketRef.name → Buck
     expect(put.ok()).toBe(true);
   });
 
-  test('required *Ref.name field appears on the managed resource card on the canvas as a droppable input row', async ({ page }) => {
+  test('*Ref.name field appears on the managed resource card on the canvas as a droppable input row without false .req when parent *Ref is unset', async ({ page }) => {
     await page.goto('/');
 
     const sseCard = page.locator('.node[data-id="bucket-sse"]');
     await expect(sseCard).toBeVisible();
 
-    // Contract 1: A required *Ref.name field (bucketRef.name) appears on the managed resource card as an input row
+    // Contract 1 (updated for CF-508): *Ref.name field (bucketRef.name) appears on the managed resource card as an input row,
+    // without .req when its optional parent bucketRef branch is unset.
     const refPort = sseCard.locator('.port[data-path="bucketRef.name"]');
     await expect(refPort).toBeVisible();
-    await expect(refPort).toHaveClass(/req/);
+    await expect(refPort).not.toHaveClass(/req/);
     await expect(refPort.locator('.d.in')).toBeVisible();
     await expect(refPort.locator('.nm')).toHaveText('bucketRef.name');
   });
