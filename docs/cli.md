@@ -209,6 +209,7 @@ cf adopt <composition.yaml | dir | -> -o <blueprint.cf.yaml> [flags]
 - `-o`, `--out <path>`: Output file path (defaults to stdout).
 - `--provider <ref>`: Default provider package reference when not inferrable from CRDs.
 - `--cache-dir <dir>`: Schema cache directory.
+- `-b`, `--blueprint <path>`: Existing blueprint to compare against for parameter contract changes.
 
 ---
 

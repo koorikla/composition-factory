@@ -2,7 +2,7 @@
 
 `cf mcp` serves compositionfactory's core authoring surface as MCP tools over
 stdio: schema browsing, blueprint editing, provider management, generation and
-the render check (19 MCP tools bridging key operations from `cf serve`'s 35
+the render check (21 MCP tools bridging key operations from `cf serve`'s 37
 HTTP routes). Every tool is a thin bridge over the exact same handler
 `cf serve` exposes on HTTP, so the two front doors validate identically and
 report identical error messages — see `internal/mcp`'s package comment for the
@@ -89,7 +89,7 @@ column names the route each tool bridges to.
 | `adopt_composition` | `POST /api/blueprint/adopt` | Import an existing Crossplane Composition (and optional XRD) YAML manifest into a structured Blueprint; `persist: true` saves to the workspace blueprint file. |
 | `preview_expression` | `POST /api/preview-expression` | Evaluate a Go template expression against synthetic context (`$spec`, `$xr`, `$xrMeta`, `$observed`, `$env`, `$i`, `$resource`). |
 
-The 19 MCP tools above bridge the core Crossplane authoring, schema query, expression preview, generation, validation, provider and function ingestion, and adoption workflows.
+The 21 MCP tools above bridge the core Crossplane authoring, schema query, expression preview, generation, validation, provider and function ingestion, and adoption workflows.
 
 ### Complete HTTP API Route Inventory (`cf serve`)
 
@@ -112,6 +112,8 @@ The full HTTP API route table exposed by `cf serve`:
 | `DELETE` | `/api/blueprint/parameters/{name}` | Delete an XRD parameter. |
 | `POST` | `/api/blueprint/resources` | Add a composed resource. |
 | `PUT` | `/api/blueprint/resources/{name}` | Update a composed resource. |
+| `GET` | `/api/blueprint/resources/{name}/manifest` | Read a composed resource's set fields as manifest-shaped YAML. |
+| `PUT` | `/api/blueprint/resources/{name}/manifest` | Replace a composed resource's fields from manifest-shaped YAML. |
 | `POST` | `/api/blueprint/resources/{name}/rename` | Rename a composed resource. |
 | `DELETE` | `/api/blueprint/resources/{name}` | Delete a composed resource. |
 | `GET` | `/api/providers` | List active providers and schema counts. |
