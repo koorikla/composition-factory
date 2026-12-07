@@ -187,7 +187,7 @@ func TestSearchFindsRDSByServiceAndEngineWords(t *testing.T) {
 	}
 }
 
-// TestMatchedKind verifies that MatchedKind returns the correct matching CRD kind or service alias (CF-491).
+// TestMatchedKind verifies that MatchedKind returns only actual CRD kinds matching q (CF-491, CF-522).
 func TestMatchedKind(t *testing.T) {
 	cases := []struct {
 		pkgName  string
@@ -195,11 +195,13 @@ func TestMatchedKind(t *testing.T) {
 		wantKind string
 	}{
 		{"provider-gcp-dns", "rds", "RecordSet"},
-		{"provider-gcp-dns", "dns", "DNS"},
+		{"provider-gcp-dns", "dns", ""},
 		{"provider-gcp-dns", "ManagedZone", "ManagedZone"},
 		{"provider-gcp-dns", "nomatch", ""},
 		{"provider-gcp-sql", "databaseinstance", "DatabaseInstance"},
 		{"provider-gcp-artifact", "iam", "RepositoryIAMMember"},
+		{"provider-aws-rds", "postgres", ""},
+		{"provider-aws-rds", "instance", "Instance"},
 	}
 
 	for _, tt := range cases {
@@ -207,6 +209,38 @@ func TestMatchedKind(t *testing.T) {
 			got := MatchedKind(Provider{Name: tt.pkgName}, tt.query)
 			if got != tt.wantKind {
 				t.Errorf("MatchedKind(%q, %q) = %q, want %q", tt.pkgName, tt.query, got, tt.wantKind)
+			}
+		})
+	}
+}
+
+// TestMatchedAlias verifies that MatchedAlias returns matching non-CRD service/engine
+// aliases alongside their corresponding real CRD kind (CF-522).
+func TestMatchedAlias(t *testing.T) {
+	cases := []struct {
+		pkgName   string
+		query     string
+		wantAlias string
+		wantKind  string
+	}{
+		{"provider-aws-rds", "postgres", "Postgres", "Instance"},
+		{"provider-aws-rds", "postgresql", "PostgreSQL", "Instance"},
+		{"provider-aws-rds", "mysql", "MySQL", "Instance"},
+		{"provider-aws-rds", "aurora", "Aurora", "Cluster"},
+		{"provider-aws-rds", "dbinstance", "DBInstance", "Instance"},
+		{"provider-aws-rds", "instance", "", ""},
+		{"provider-gcp-sql", "postgres", "Postgres", "DatabaseInstance"},
+		{"provider-gcp-dns", "dns", "DNS", ""},
+		{"provider-aws-s3", "s3bucket", "S3Bucket", "Bucket"},
+		{"provider-gcp-dns", "nomatch", "", ""},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.pkgName+"_"+tt.query, func(t *testing.T) {
+			gotAlias, gotKind := MatchedAlias(Provider{Name: tt.pkgName}, tt.query)
+			if gotAlias != tt.wantAlias || gotKind != tt.wantKind {
+				t.Errorf("MatchedAlias(%q, %q) = (%q, %q), want (%q, %q)",
+					tt.pkgName, tt.query, gotAlias, gotKind, tt.wantAlias, tt.wantKind)
 			}
 		})
 	}
@@ -227,9 +261,51 @@ func TestSearchPopulatesMatchedKind(t *testing.T) {
 			if r.MatchedKind != "RecordSet" {
 				t.Errorf("provider-gcp-dns MatchedKind = %q, want \"RecordSet\"", r.MatchedKind)
 			}
+			if r.MatchedAlias != "" {
+				t.Errorf("provider-gcp-dns MatchedAlias = %q, want \"\"", r.MatchedAlias)
+			}
 		}
 	}
 	if !foundDns {
 		t.Error("Search(\"rds\") did not return provider-gcp-dns")
+	}
+}
+
+// TestSearchDistinguishesAliasFromKind verifies that searching for a non-CRD alias like
+// "postgres" sets MatchedAlias and MatchedAliasKind rather than MatchedKind (CF-522).
+func TestSearchDistinguishesAliasFromKind(t *testing.T) {
+	entries, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	results := Search(entries, "postgres", "provider")
+	byName := make(map[string]Provider, len(results))
+	for _, r := range results {
+		byName[r.Name] = r
+	}
+
+	rds, ok := byName["provider-aws-rds"]
+	if !ok {
+		t.Fatal("Search(\"postgres\") did not return provider-aws-rds")
+	}
+	if rds.MatchedKind != "" {
+		t.Errorf("provider-aws-rds MatchedKind = %q, want \"\"", rds.MatchedKind)
+	}
+	if rds.MatchedAlias != "Postgres" || rds.MatchedAliasKind != "Instance" {
+		t.Errorf("provider-aws-rds alias = (%q, %q), want (\"Postgres\", \"Instance\")",
+			rds.MatchedAlias, rds.MatchedAliasKind)
+	}
+
+	gcpSQL, ok := byName["provider-gcp-sql"]
+	if !ok {
+		t.Fatal("Search(\"postgres\") did not return provider-gcp-sql")
+	}
+	if gcpSQL.MatchedKind != "" {
+		t.Errorf("provider-gcp-sql MatchedKind = %q, want \"\"", gcpSQL.MatchedKind)
+	}
+	if gcpSQL.MatchedAlias != "Postgres" || gcpSQL.MatchedAliasKind != "DatabaseInstance" {
+		t.Errorf("provider-gcp-sql alias = (%q, %q), want (\"Postgres\", \"DatabaseInstance\")",
+			gcpSQL.MatchedAlias, gcpSQL.MatchedAliasKind)
 	}
 }

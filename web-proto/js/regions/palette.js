@@ -275,6 +275,27 @@ function loadFunctions(q) {
 
 /* ---------------- tab renderers ---------------- */
 
+function renderCatMatchReason(c, qLower) {
+  if (!qLower || !c) return "";
+  const isNameMatch = (c.name || "").toLowerCase().indexOf(qLower) !== -1;
+  if (isNameMatch) return "";
+  const spanOpen = '<span class="cat-match-reason dg" style="display:block;font-size:9.5px;color:var(--muted);margin-top:2px" title="';
+  const matchedKind = c.matchedKind || c.matched_kind;
+  if (matchedKind && matchedKind.toLowerCase().indexOf(qLower) !== -1) {
+    return spanOpen + esc(matchedKind) + '">' + esc("Matches kind: " + matchedKind) + "</span>";
+  }
+  const matchedAlias = c.matchedAlias || c.matched_alias;
+  if (matchedAlias && matchedAlias.toLowerCase().indexOf(qLower) !== -1) {
+    const aliasKind = c.matchedAliasKind || c.matched_alias_kind;
+    const label = aliasKind ? (matchedAlias + " (kind: " + aliasKind + ")") : matchedAlias;
+    return spanOpen + esc(label) + '">' + esc("Matches alias: " + label) + "</span>";
+  }
+  if (c.description && c.description.toLowerCase().indexOf(qLower) !== -1) {
+    return spanOpen + esc(c.description) + '">' + esc("Matches description: " + c.description) + "</span>";
+  }
+  return "";
+}
+
 function drawKindsEmpty(q) {
   const loading = (providers || []).filter(function (p) { return p.status === "loading"; });
   if (!q) {
@@ -329,18 +350,7 @@ function drawKindsEmpty(q) {
       });
       const instInfo = (providers || []).find(function (p) { return p.ref === c.ref; });
       const countLabel = instInfo && instInfo.kinds ? 'Installed \u00b7 ' + instInfo.kinds + ' kinds' : 'Installed';
-      const isNameMatch = !qLower || (c.name || "").toLowerCase().indexOf(qLower) !== -1;
-      let matchReasonHtml = "";
-      if (qLower && !isNameMatch) {
-        const matchedKind = c.matchedKind || c.matched_kind;
-        if (matchedKind && matchedKind.toLowerCase().indexOf(qLower) !== -1) {
-          matchReasonHtml = '<span class="cat-match-reason dg" style="display:block;font-size:9.5px;color:var(--muted);margin-top:2px" title="' + esc(matchedKind) + '">' +
-            esc("Matches kind: " + matchedKind) + '</span>';
-        } else if (c.description && c.description.toLowerCase().indexOf(qLower) !== -1) {
-          matchReasonHtml = '<span class="cat-match-reason dg" style="display:block;font-size:9.5px;color:var(--muted);margin-top:2px" title="' + esc(c.description) + '">' +
-            esc("Matches description: " + c.description) + '</span>';
-        }
-      }
+      const matchReasonHtml = renderCatMatchReason(c, qLower);
 
       h += '<div class="cat-row src-row' + (isInstalled ? ' is-installed' : '') + '" style="cursor:default" title="' + esc(c.description || c.name) + '">' +
         '<span class="cat-body" style="min-width:0;' + (isInstalled ? 'flex:1 1 100%' : 'flex:1') + '">' +
@@ -859,18 +869,7 @@ function drawSources() {
       });
       var instInfo = (providers || []).find(function (p) { return p.ref === c.ref; });
       var countLabel = instInfo && instInfo.kinds ? "Installed \u00b7 " + instInfo.kinds + " kinds" : "Installed";
-      var isNameMatch = !qLower || (c.name || "").toLowerCase().indexOf(qLower) !== -1;
-      var matchReasonHtml = "";
-      if (qLower && !isNameMatch) {
-        var matchedKind = c.matchedKind || c.matched_kind;
-        if (matchedKind && matchedKind.toLowerCase().indexOf(qLower) !== -1) {
-          matchReasonHtml = '<span class="cat-match-reason dg" style="display:block;font-size:9.5px;color:var(--muted);margin-top:2px" title="' + esc(matchedKind) + '">' +
-            esc("Matches kind: " + matchedKind) + '</span>';
-        } else if (c.description && c.description.toLowerCase().indexOf(qLower) !== -1) {
-          matchReasonHtml = '<span class="cat-match-reason dg" style="display:block;font-size:9.5px;color:var(--muted);margin-top:2px" title="' + esc(c.description) + '">' +
-            esc("Matches description: " + c.description) + '</span>';
-        }
-      }
+      var matchReasonHtml = renderCatMatchReason(c, qLower);
       h += '<div class="cat-row src-row' + (isInstalled ? " is-installed" : "") + '" style="cursor:default" title="' + esc(c.description || c.name) + '">' +
         '<span class="cat-body" style="min-width:0;' + (isInstalled ? 'flex:1 1 100%' : 'flex:1') + '">' +
         '<span class="nm" style="display:block">' + esc(c.name) + "</span>" +

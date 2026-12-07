@@ -1,6 +1,26 @@
 package catalogue
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+func TestPackageKindsAndAliasesAreConsistent(t *testing.T) {
+	for pkg, aliases := range packageAliases {
+		kindSet := make(map[string]bool, len(packageKinds[pkg]))
+		for _, k := range packageKinds[pkg] {
+			kindSet[strings.ToLower(k)] = true
+		}
+		for _, a := range aliases {
+			if kindSet[strings.ToLower(a.name)] {
+				t.Errorf("%s: alias %q duplicates an entry in packageKinds", pkg, a.name)
+			}
+			if a.kind != "" && !kindSet[strings.ToLower(a.kind)] {
+				t.Errorf("%s: alias %q references target kind %q which is not in packageKinds[%q]", pkg, a.name, a.kind, pkg)
+			}
+		}
+	}
+}
 
 func TestSearchRejectsInvalidType(t *testing.T) {
 	entries, err := Load()

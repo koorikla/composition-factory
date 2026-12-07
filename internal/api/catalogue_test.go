@@ -295,3 +295,45 @@ func TestCatalogueQReturnsMatchedKind(t *testing.T) {
 		t.Fatalf("GET /api/catalogue?q=rds did not return provider-gcp-dns in results: %+v", res.Providers)
 	}
 }
+
+// TestCatalogueQPostgresDistinguishesAliasFromKind verifies that GET /api/catalogue?q=postgres
+// returns matchedAlias and matchedAliasKind rather than labeling "Postgres" as matchedKind (CF-522).
+func TestCatalogueQPostgresDistinguishesAliasFromKind(t *testing.T) {
+	h := testHandler(t)
+
+	var res struct {
+		Providers []catalogue.Provider `json:"providers"`
+	}
+	if code := getJSON(t, h, "/api/catalogue?q=postgres", &res); code != 200 {
+		t.Fatalf("status %d", code)
+	}
+
+	byName := make(map[string]catalogue.Provider, len(res.Providers))
+	for _, p := range res.Providers {
+		byName[p.Name] = p
+	}
+
+	rds, ok := byName["provider-aws-rds"]
+	if !ok {
+		t.Fatalf("GET /api/catalogue?q=postgres did not return provider-aws-rds: %+v", res.Providers)
+	}
+	if rds.MatchedKind != "" {
+		t.Errorf("provider-aws-rds matchedKind = %q, want empty", rds.MatchedKind)
+	}
+	if rds.MatchedAlias != "Postgres" || rds.MatchedAliasKind != "Instance" {
+		t.Errorf("provider-aws-rds alias = (%q, %q), want (\"Postgres\", \"Instance\")",
+			rds.MatchedAlias, rds.MatchedAliasKind)
+	}
+
+	gcpSQL, ok := byName["provider-gcp-sql"]
+	if !ok {
+		t.Fatalf("GET /api/catalogue?q=postgres did not return provider-gcp-sql: %+v", res.Providers)
+	}
+	if gcpSQL.MatchedKind != "" {
+		t.Errorf("provider-gcp-sql matchedKind = %q, want empty", gcpSQL.MatchedKind)
+	}
+	if gcpSQL.MatchedAlias != "Postgres" || gcpSQL.MatchedAliasKind != "DatabaseInstance" {
+		t.Errorf("provider-gcp-sql alias = (%q, %q), want (\"Postgres\", \"DatabaseInstance\")",
+			gcpSQL.MatchedAlias, gcpSQL.MatchedAliasKind)
+	}
+}

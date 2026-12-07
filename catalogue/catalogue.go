@@ -64,10 +64,18 @@ type Provider struct {
 	// "Apache-2.0"), or the SPDX placeholder "NOASSERTION" when GitHub
 	// reports no detected license.
 	License string `json:"license"`
-	// MatchedKind is populated by Search when a query matches one of the CRD
-	// kinds or service aliases served by this package. Omitted when empty
-	// (unfiltered catalogue, or match came from name/description).
+	// MatchedKind is populated by Search when a query matches an actual CRD
+	// kind served by this package. Omitted when empty (unfiltered catalogue,
+	// or match came from name/description/service alias).
 	MatchedKind string `json:"matchedKind,omitempty"`
+	// MatchedAlias is populated by Search when a query does not match an actual
+	// CRD kind and instead matches a non-CRD service, engine, or resource alias
+	// for this package. Omitted when empty.
+	MatchedAlias string `json:"matchedAlias,omitempty"`
+	// MatchedAliasKind names the primary real CRD kind in this package that
+	// corresponds to MatchedAlias (e.g. "Instance" for "Postgres" in
+	// provider-aws-rds), when known. Omitted when empty.
+	MatchedAliasKind string `json:"matchedAliasKind,omitempty"`
 }
 
 // Load parses the embedded providers.json into a slice of Provider. It
