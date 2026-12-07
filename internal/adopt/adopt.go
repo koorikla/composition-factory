@@ -2750,53 +2750,108 @@ func parseGoTemplateBody(tmpl string, bp *blueprint.Blueprint, opts Options, rep
 		var filteredLines []string
 		firstYAMLLine := -1
 		lastYAMLLine := -1
-		skipNextEmptyBlock := false
+		var controlStack []tmplControlFrame
+		var droppedElses []droppedElseBlock
 		for i, line := range lines {
 			trimmed := strings.TrimSpace(line)
-			if m := reSetResourceNameAnn.FindStringSubmatch(trimmed); len(m) >= 2 {
-				annVal := m[1]
-				if annVal == "" && len(m) >= 3 {
-					annVal = m[2]
-				}
-				filteredLines = append(filteredLines, strings.Replace(line, trimmed, fmt.Sprintf(`"crossplane.io/composition-resource-name": "%s"`, annVal), 1))
-				if firstYAMLLine == -1 {
-					firstYAMLLine = i
-				}
-				lastYAMLLine = i
-				continue
-			}
 			if strings.HasPrefix(trimmed, "{{") && strings.HasSuffix(trimmed, "}}") {
 				inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(trimmed, "{{"), "}}"))
 				inner = strings.TrimPrefix(inner, "-")
 				inner = strings.TrimSuffix(inner, "-")
 				inner = strings.TrimSpace(inner)
-				if strings.HasPrefix(inner, "$") && strings.Contains(inner, ":=") {
-					continue
-				}
-				if strings.HasPrefix(inner, "/*") {
-					continue
-				}
-				if strings.HasPrefix(inner, "if ") || strings.HasPrefix(inner, "else") ||
-					strings.HasPrefix(inner, "end") || strings.HasPrefix(inner, "range ") {
-					if strings.HasPrefix(inner, "else") {
-						skipNextEmptyBlock = true
-					} else {
-						skipNextEmptyBlock = false
+				if !strings.Contains(inner, "}}") {
+					if strings.HasPrefix(inner, "$") && strings.Contains(inner, ":=") {
+						continue
 					}
-					continue
+					if strings.HasPrefix(inner, "/*") {
+						continue
+					}
+					switch {
+					case strings.HasPrefix(inner, "if ") || strings.HasPrefix(inner, "if\t") || strings.HasPrefix(inner, "if("):
+						controlStack = append(controlStack, tmplControlFrame{kind: "if", cond: inner})
+						continue
+					case strings.HasPrefix(inner, "range ") || strings.HasPrefix(inner, "range\t"):
+						controlStack = append(controlStack, tmplControlFrame{kind: "range", cond: inner})
+						continue
+					case strings.HasPrefix(inner, "with ") || strings.HasPrefix(inner, "with\t"):
+						controlStack = append(controlStack, tmplControlFrame{kind: "with", cond: inner})
+						continue
+					case inner == "else" || strings.HasPrefix(inner, "else ") || strings.HasPrefix(inner, "else\t"):
+						if len(controlStack) > 0 {
+							top := &controlStack[len(controlStack)-1]
+							top.inElse = true
+							if strings.HasPrefix(inner, "else if") || strings.HasPrefix(inner, "else\tif") {
+								top.hadElseIf = true
+							}
+						}
+						continue
+					case inner == "end":
+						if len(controlStack) > 0 {
+							frame := controlStack[len(controlStack)-1]
+							controlStack = controlStack[:len(controlStack)-1]
+							if firstYAMLLine != -1 {
+								lastYAMLLine = i
+							}
+							if inElseBranchIdx(controlStack) == -1 && frame.inElse && len(frame.elseLines) > 0 {
+								if len(frame.ifLines) == 0 {
+									for _, el := range frame.elseLines {
+										filteredLines = append(filteredLines, el.text)
+										if firstYAMLLine == -1 {
+											firstYAMLLine = el.lineIdx
+										}
+										lastYAMLLine = el.lineIdx
+									}
+									if i > lastYAMLLine {
+										lastYAMLLine = i
+									}
+									droppedElses = append(droppedElses, droppedElseBlock{
+										cond:      frame.cond,
+										hadElseIf: true,
+										elseLines: frame.elseLines,
+									})
+								} else if !isEmptyElseBlock(frame.elseLines) {
+									droppedElses = append(droppedElses, droppedElseBlock{
+										cond:      frame.cond,
+										hadElseIf: frame.hadElseIf,
+										elseLines: frame.elseLines,
+									})
+								}
+							}
+						}
+						continue
+					}
 				}
 			}
-			if skipNextEmptyBlock && (trimmed == "{}" || trimmed == "[]") {
-				skipNextEmptyBlock = false
+
+			outLine := line
+			isAnnDirective := false
+			if m := reSetResourceNameAnn.FindStringSubmatch(trimmed); len(m) >= 2 {
+				annVal := m[1]
+				if annVal == "" && len(m) >= 3 {
+					annVal = m[2]
+				}
+				outLine = strings.Replace(line, trimmed, fmt.Sprintf(`"crossplane.io/composition-resource-name": "%s"`, annVal), 1)
+				isAnnDirective = true
+			}
+
+			if elseIdx := inElseBranchIdx(controlStack); elseIdx != -1 {
+				if isAnnDirective || (trimmed != "" && !strings.HasPrefix(trimmed, "#")) {
+					controlStack[elseIdx].elseLines = append(controlStack[elseIdx].elseLines, indexedLine{lineIdx: i, text: outLine})
+				}
 				continue
 			}
-			skipNextEmptyBlock = false
-			filteredLines = append(filteredLines, line)
-			if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+
+			filteredLines = append(filteredLines, outLine)
+			if isAnnDirective || (trimmed != "" && !strings.HasPrefix(trimmed, "#")) {
 				if firstYAMLLine == -1 {
 					firstYAMLLine = i
 				}
 				lastYAMLLine = i
+				for fi := range controlStack {
+					if !controlStack[fi].inElse {
+						controlStack[fi].ifLines = append(controlStack[fi].ifLines, indexedLine{lineIdx: i, text: outLine})
+					}
+				}
 			}
 		}
 
@@ -2851,9 +2906,15 @@ func parseGoTemplateBody(tmpl string, bp *blueprint.Blueprint, opts Options, rep
 		if err != nil {
 			target := identifyChunkTarget(chunk)
 			report.Record(target, fmt.Sprintf("failed to parse chunk YAML: %v", err))
+			for _, de := range droppedElses {
+				report.Record(target, fmt.Sprintf("conditional else branch (%s) is not supported in blueprint", summarizeElseLines(de.elseLines)))
+			}
 			continue
 		}
 		docs = unwrapListDocs(docs)
+		var chunkResources []*blueprint.Resource
+		var chunkOrigNames []string
+		var chunkCompResNames []string
 		for _, doc := range docs {
 			ScrubDocument(doc, "", report)
 			res := resourceFromMap(doc, opts, placeholderTable, report, nameMapping, bp)
@@ -2870,12 +2931,13 @@ func parseGoTemplateBody(tmpl string, bp *blueprint.Blueprint, opts Options, rep
 			}
 			if forEach != "" {
 				res.ForEach = forEach
+				normalizeLoopedMetadataName(res, nameMapping, bp)
 			}
 
 			origName := res.Name
+			compResName := extractCompositionResourceName(doc, placeholderTable)
 			uniqueName(bp, res)
 			if res.Name != origName && nameMapping != nil {
-				compResName := extractCompositionResourceName(doc, placeholderTable)
 				rawName := extractResourceName(doc, res.Kind, placeholderTable)
 				if compResName != "" {
 					nameMapping[compResName] = res.Name
@@ -2897,6 +2959,35 @@ func parseGoTemplateBody(tmpl string, bp *blueprint.Blueprint, opts Options, rep
 			}
 
 			bp.Spec.Resources = append(bp.Spec.Resources, *res)
+			chunkResources = append(chunkResources, &bp.Spec.Resources[len(bp.Spec.Resources)-1])
+			chunkOrigNames = append(chunkOrigNames, origName)
+			chunkCompResNames = append(chunkCompResNames, compResName)
+		}
+
+		for _, de := range droppedElses {
+			matchedDefault := false
+			for idx, cr := range chunkResources {
+				if isDefaultMetadataNameElse(de, chunkOrigNames[idx], cr.Name, chunkCompResNames[idx]) {
+					matchedDefault = true
+					break
+				}
+			}
+			if matchedDefault {
+				continue
+			}
+			target := identifyChunkTarget(chunk)
+			if len(chunkResources) > 0 {
+				if _, isName := extractElseMetadataName(de.elseLines); isName {
+					target = fmt.Sprintf("resource.%s.metadata.name", chunkResources[0].Name)
+				} else {
+					target = fmt.Sprintf("resource.%s.else", chunkResources[0].Name)
+				}
+			}
+			if _, isName := extractElseMetadataName(de.elseLines); isName {
+				report.Record(target, fmt.Sprintf("conditional else fallback (%s) is not supported in blueprint", summarizeElseLines(de.elseLines)))
+			} else {
+				report.Record(target, fmt.Sprintf("conditional else branch (%s) is not supported in blueprint", summarizeElseLines(de.elseLines)))
+			}
 		}
 	}
 
@@ -2905,6 +2996,192 @@ func parseGoTemplateBody(tmpl string, bp *blueprint.Blueprint, opts Options, rep
 	}
 
 	return nil
+}
+
+type indexedLine struct {
+	lineIdx int
+	text    string
+}
+
+type tmplControlFrame struct {
+	kind      string
+	cond      string
+	inElse    bool
+	hadElseIf bool
+	ifLines   []indexedLine
+	elseLines []indexedLine
+}
+
+type droppedElseBlock struct {
+	cond      string
+	hadElseIf bool
+	elseLines []indexedLine
+}
+
+var (
+	reEmptyKeyBlock    = regexp.MustCompile(`^[^:#][^:]*:\s*(\{\}|\[\])\s*$`)
+	reLoopedPrintfMeta = regexp.MustCompile(`^\{\{-?\s*printf\s+(?:"%s-%d"|'%s-%d')\s+(.+?)\s+\$i\s*-?\}\}$`)
+	reLoopedXRRefMeta  = regexp.MustCompile(`^\{\{-?\s*printf\s+(?:"%s-([a-zA-Z0-9-]+)-%d"|'%s-([a-zA-Z0-9-]+)-%d')\s+\(?\s*(?:\$xr|\$?[.]observed\.composite\.resource\.metadata\.name)\s*\)?\s+\$i\s*-?\}\}$`)
+	reLoopedRawSuffix  = regexp.MustCompile(`^(.*?)-\{\{-?\s*\$i\s*-?\}\}$`)
+)
+
+func inElseBranchIdx(stack []tmplControlFrame) int {
+	for i, f := range stack {
+		if f.inElse {
+			return i
+		}
+	}
+	return -1
+}
+
+func isEmptyElseBlock(elseLines []indexedLine) bool {
+	nonEmpty := 0
+	for _, l := range elseLines {
+		t := strings.TrimSpace(l.text)
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		nonEmpty++
+		if nonEmpty > 1 {
+			return false
+		}
+		if t != "{}" && t != "[]" && !reEmptyKeyBlock.MatchString(t) {
+			return false
+		}
+	}
+	return nonEmpty == 1
+}
+
+func extractElseMetadataName(elseLines []indexedLine) (string, bool) {
+	var line string
+	for _, l := range elseLines {
+		t := strings.TrimSpace(l.text)
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		if line != "" {
+			return "", false
+		}
+		line = t
+	}
+	if !strings.HasPrefix(line, "name:") {
+		return "", false
+	}
+	rest := strings.TrimSpace(strings.TrimPrefix(line, "name:"))
+	if rest == "" {
+		return "", false
+	}
+	if len(rest) >= 2 && ((rest[0] == '\'' && rest[len(rest)-1] == '\'') || (rest[0] == '"' && rest[len(rest)-1] == '"')) {
+		rest = rest[1 : len(rest)-1]
+	}
+	return rest, true
+}
+
+func isDefaultMetadataNameElse(de droppedElseBlock, origName, curName, compResName string) bool {
+	if de.hadElseIf {
+		return false
+	}
+	if !strings.Contains(de.cond, "hasKey") {
+		return false
+	}
+	val, ok := extractElseMetadataName(de.elseLines)
+	if !ok {
+		return false
+	}
+	if !strings.Contains(val, "$xr") && !strings.Contains(val, "observed.composite.resource.metadata.name") {
+		return false
+	}
+	if isDefaultMetadataName(val, origName, curName) {
+		return true
+	}
+	if compResName != "" && isDefaultMetadataName(val, compResName, normalizeDNSLabel(compResName)) {
+		return true
+	}
+	return false
+}
+
+func summarizeElseLines(elseLines []indexedLine) string {
+	var parts []string
+	total := 0
+	for _, l := range elseLines {
+		t := strings.TrimSpace(l.text)
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		total++
+		if len(parts) < 2 {
+			parts = append(parts, t)
+		}
+	}
+	summary := strings.Join(parts, "; ")
+	if total > len(parts) {
+		summary += "; ..."
+	}
+	return summary
+}
+
+func normalizeLoopedMetadataName(res *blueprint.Resource, nameMapping map[string]string, bp *blueprint.Blueprint) {
+	if res == nil || res.ForEach == "" {
+		return
+	}
+	f, ok := res.Fields["metadata.name"]
+	if !ok || f.Raw == "" {
+		return
+	}
+	trimmed := strings.TrimSpace(f.Raw)
+	if m := reLoopedXRRefMeta.FindStringSubmatch(trimmed); len(m) >= 3 {
+		srcRes := m[1]
+		if srcRes == "" {
+			srcRes = m[2]
+		}
+		if srcRes != "" {
+			if nameMapping != nil && nameMapping[srcRes] != "" {
+				srcRes = nameMapping[srcRes]
+			}
+			res.Fields["metadata.name"] = blueprint.Field{From: "resources." + srcRes + ".metadata.name"}
+			return
+		}
+	}
+	if m := reLoopedPrintfMeta.FindStringSubmatch(trimmed); len(m) >= 2 {
+		arg := strings.TrimSpace(m[1])
+		if len(arg) >= 2 && arg[0] == '"' && arg[len(arg)-1] == '"' {
+			if unquoted, err := strconv.Unquote(arg); err == nil {
+				res.Fields["metadata.name"] = blueprint.Field{Value: unquoted}
+				return
+			}
+		}
+		if len(arg) >= 2 && arg[0] == '\'' && arg[len(arg)-1] == '\'' {
+			res.Fields["metadata.name"] = blueprint.Field{Value: arg[1 : len(arg)-1]}
+			return
+		}
+		wrapped := "{{ " + arg + " }}"
+		if pName := matchParamVar(wrapped); pName != "" && isValidParamIdentifier(pName) {
+			res.Fields["metadata.name"] = blueprint.Field{From: "params." + pName}
+			return
+		}
+		if key := matchEnvVar(wrapped); key != "" && isFlatParamIdentifier(key) {
+			res.Fields["metadata.name"] = blueprint.Field{From: "env." + key}
+			if bp != nil {
+				ensureEnvDeclared(bp, key, "string")
+			}
+			return
+		}
+		if srcRes, targetKind, targetField, ok := matchObservedStatus(wrapped); ok {
+			if nameMapping != nil && nameMapping[srcRes] != "" {
+				srcRes = nameMapping[srcRes]
+			}
+			if !(targetKind == "metadata" && targetField != "name") {
+				res.Fields["metadata.name"] = blueprint.Field{From: "resources." + srcRes + "." + targetKind + "." + targetField}
+				return
+			}
+		}
+	}
+	if m := reLoopedRawSuffix.FindStringSubmatch(trimmed); len(m) >= 2 {
+		prefix := strings.TrimSpace(m[1])
+		if strings.Contains(prefix, "{{") {
+			res.Fields["metadata.name"] = blueprint.Field{Raw: prefix}
+		}
+	}
 }
 
 func discoverObjectParamsFromPatches(resources []any, patchSetsMap map[string][]any, bp *blueprint.Blueprint) {
