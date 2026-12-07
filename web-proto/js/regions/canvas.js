@@ -46,6 +46,7 @@ let A = defaultApi;
 let cwEl = null;      // #cw wrapper (drop target, wire coordinate frame)
 let canvasEl = null;  // #canvas node layer
 let wiresEl = null;   // #wires svg
+let delOverlayEl = null; // svg.wire-del-overlay above cards for selected wire delete button
 
 let kindsCache = null;          // /api/kinds result .kinds (array) or null
 const schemaCache = new Map();  // "apiVersion|kind" -> {byPath:Object, requiredPaths:string[]}
@@ -939,7 +940,7 @@ function render() {
   if (gestureActive) { pendingRender = true; return; }
   if (!canvasEl) return;
   const d = doc();
-  if (!d) { canvasEl.innerHTML = ""; wiresEl.innerHTML = ""; return; }
+  if (!d) { canvasEl.innerHTML = ""; wiresEl.innerHTML = ""; if (delOverlayEl) delOverlayEl.innerHTML = ""; return; }
   const sel = S.state.selectedResource;
   const hasEnv = !!(d.spec && ((d.spec.environment && Object.keys(d.spec.environment).length > 0) || (Array.isArray(d.spec.environmentConfigs) && d.spec.environmentConfigs.length > 0)));
   const desired = [{ id: XR_ID, html: xrCardHTML(d, sel) }];
@@ -1106,10 +1107,116 @@ function deleteWire(w) {
   });
 }
 
+function bezierPoint(a, b, dx, t) {
+  const u = 1 - t;
+  const u2 = u * u;
+  const t2 = t * t;
+  return {
+    x: u2 * u * a.x + 3 * u2 * t * (a.x + dx) + 3 * u * t2 * (b.x - dx) + t2 * t * b.x,
+    y: u2 * u * a.y + 3 * u2 * t * a.y + 3 * u * t2 * b.y + t2 * t * b.y,
+  };
+}
+
+function getNodeRects(cwRect) {
+  const rects = [];
+  if (!canvasEl || !cwRect) return rects;
+  const nodes = canvasEl.querySelectorAll(".node");
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    const r = n.getBoundingClientRect();
+    if (!r.width && !r.height) continue;
+    const pad = n.classList.contains("stack") ? 8 * view.k : 0;
+    rects.push({
+      left: r.left - cwRect.left,
+      top: r.top - cwRect.top,
+      right: r.right - cwRect.left + pad,
+      bottom: r.bottom - cwRect.top + pad,
+    });
+  }
+  return rects;
+}
+
+function rectClearance(x, y, rects) {
+  let minC = Infinity;
+  for (let i = 0; i < rects.length; i++) {
+    const r = rects[i];
+    const ox = Math.max(r.left - x, 0, x - r.right);
+    const oy = Math.max(r.top - y, 0, y - r.bottom);
+    const c = (ox > 0 || oy > 0)
+      ? Math.hypot(ox, oy)
+      : -Math.min(x - r.left, r.right - x, y - r.top, r.bottom - y);
+    if (c < minC) minC = c;
+  }
+  return minC;
+}
+
+function findWireDeleteBtnPos(a, b, dx, nodeRects) {
+  const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  if (!nodeRects || !nodeRects.length) return mid;
+
+  const BTN_CLEAR = 11; // 9px radius + 1.5px stroke + margin
+  if (rectClearance(mid.x, mid.y, nodeRects) >= BTN_CLEAR) {
+    return mid;
+  }
+
+  const SAMPLES = 100;
+  const pts = [];
+  for (let i = 2; i <= SAMPLES - 2; i++) {
+    const t = i / SAMPLES;
+    const p = bezierPoint(a, b, dx, t);
+    pts.push({ t: t, x: p.x, y: p.y, c: rectClearance(p.x, p.y, nodeRects) });
+  }
+
+  function bestFromThreshold(minClear) {
+    const runs = [];
+    let cur = null;
+    for (let i = 0; i < pts.length; i++) {
+      if (pts[i].c >= minClear) {
+        if (!cur) cur = { start: i, end: i, maxC: pts[i].c };
+        else {
+          cur.end = i;
+          if (pts[i].c > cur.maxC) cur.maxC = pts[i].c;
+        }
+      } else if (cur) {
+        runs.push(cur);
+        cur = null;
+      }
+    }
+    if (cur) runs.push(cur);
+    if (!runs.length) return null;
+
+    // Prefer the widest visible run along the wire, tie-breaking by peak clearance then proximity to t=0.5.
+    let best = null;
+    let bestSpan = -1;
+    let bestClear = -1;
+    let bestMidDist = Infinity;
+    for (let i = 0; i < runs.length; i++) {
+      const run = runs[i];
+      const pStart = pts[run.start];
+      const pEnd = pts[run.end];
+      const span = Math.hypot(pEnd.x - pStart.x, pEnd.y - pStart.y);
+      const midIdx = Math.floor((run.start + run.end) / 2);
+      const midDist = Math.abs(pts[midIdx].t - 0.5);
+      if (
+        span > bestSpan + 4 ||
+        (Math.abs(span - bestSpan) <= 4 && (run.maxC > bestClear + 1 || (Math.abs(run.maxC - bestClear) <= 1 && midDist < bestMidDist)))
+      ) {
+        best = pts[midIdx];
+        bestSpan = span;
+        bestClear = run.maxC;
+        bestMidDist = midDist;
+      }
+    }
+    return best ? { x: best.x, y: best.y } : null;
+  }
+
+  return bestFromThreshold(BTN_CLEAR) || bestFromThreshold(0.5) || mid;
+}
+
 function drawWires(cwRectOpt) {
   if (!wiresEl) return;
   const d = doc();
-  if (!d) { wiresEl.innerHTML = ""; return; }
+  if (!d) { wiresEl.innerHTML = ""; if (delOverlayEl) delOverlayEl.innerHTML = ""; return; }
   const ws = listWires(d);
   const fans = {};
   ws.forEach(function (w) {
@@ -1119,6 +1226,7 @@ function drawWires(cwRectOpt) {
     }
   });
   const cwRect = cwRectOpt || (ws.length && cwEl ? cwEl.getBoundingClientRect() : null);
+  let nodeRects = null;
   let s = "";
   let delButtons = "";
   ws.forEach(function (w, idx) {
@@ -1158,14 +1266,14 @@ function drawWires(cwRectOpt) {
       '<title>' + esc(title) + '</title></path>';
 
     if (isSel) {
-      const midX = (a.x + b.x) / 2;
-      const midY = (a.y + b.y) / 2;
+      if (!nodeRects) nodeRects = getNodeRects(cwRect);
+      const delPos = findWireDeleteBtnPos(a, b, dx, nodeRects);
       // The outer <g> carries the position and an inner one carries the hover
       // grow. They cannot be the same element: on an SVG element the transform
       // ATTRIBUTE is the very same property as CSS `transform`, so a
       // :hover{transform:scale()} here would drop the translate and fling the
       // button off to the SVG origin — out from under the cursor hovering it.
-      delButtons += '<g class="wire-del-btn" data-wire-idx="' + idx + '" transform="translate(' + midX + ',' + midY + ')" pointer-events="all">' +
+      delButtons += '<g class="wire-del-btn" data-wire-idx="' + idx + '" transform="translate(' + delPos.x + ',' + delPos.y + ')" pointer-events="all">' +
         '<g class="wire-del-btn-g">' +
         '<circle r="9"></circle>' +
         '<text y="-0.5">\u00d7</text>' +
@@ -1174,7 +1282,12 @@ function drawWires(cwRectOpt) {
         '</g>';
     }
   });
-  wiresEl.innerHTML = s + delButtons;
+  if (delOverlayEl) {
+    wiresEl.innerHTML = s;
+    delOverlayEl.innerHTML = delButtons;
+  } else {
+    wiresEl.innerHTML = s + delButtons;
+  }
 
   const existingBadge = cwEl && cwEl.querySelector("#wire-badge");
   if (selectedWire) {
@@ -1266,7 +1379,7 @@ function onPanDown(e) {
   if (e.pointerType === "touch") return;
   // drag on empty canvas ground pans the view
   if (e.button !== 0) return;
-  if (e.target.closest(".node") || e.target.closest("button") || e.target.closest("svg path")) return;
+  if (e.target.closest(".node") || e.target.closest("button") || e.target.closest("svg path") || e.target.closest(".wire-del-btn")) return;
   needsFit = false;
   const sx = e.clientX, sy = e.clientY, ox = view.x, oy = view.y;
   const abortDrag = startDrag(e, function mv(ev) {
@@ -2146,6 +2259,17 @@ export function init(rootEl, deps) {
   cwEl = rootEl || document.getElementById("cw");
   wiresEl = cwEl.querySelector("#wires") || document.getElementById("wires");
   canvasEl = cwEl.querySelector("#canvas") || document.getElementById("canvas");
+  delOverlayEl = cwEl.querySelector(".wire-del-overlay");
+  if (!delOverlayEl && cwEl) {
+    delOverlayEl = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    delOverlayEl.setAttribute("class", "wires wire-del-overlay");
+    delOverlayEl.setAttribute("aria-hidden", "true");
+    if (canvasEl && canvasEl.nextSibling) {
+      cwEl.insertBefore(delOverlayEl, canvasEl.nextSibling);
+    } else {
+      cwEl.appendChild(delOverlayEl);
+    }
+  }
 
   needsFit = true;
   if (S && typeof S._restorePositions === "function") {
@@ -2211,7 +2335,7 @@ export function init(rootEl, deps) {
   let isTouching = false;
 
   cwEl.addEventListener("touchstart", function (e) {
-    if (e.target.closest(".node") || e.target.closest("button") || e.target.closest("#zoom-bar") || e.target.closest("#wire-picker")) return;
+    if (e.target.closest(".node") || e.target.closest("button") || e.target.closest("#zoom-bar") || e.target.closest("#wire-picker") || e.target.closest(".wire-del-btn")) return;
     if (e.touches.length === 1) {
       isTouching = true;
       touchStartCenter = { x: e.touches[0].clientX, y: e.touches[0].clientY };

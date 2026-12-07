@@ -207,6 +207,7 @@ html,body{height:100%;overflow:hidden}
 .canvas{position:absolute;inset:0;pointer-events:none}
 .canvas .node{pointer-events:auto}
 svg.wires{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+svg.wires.wire-del-overlay{z-index:15}
 svg.wires path{fill:none;stroke-width:2.25;transition:stroke-width .12s,opacity .12s;cursor:pointer;pointer-events:stroke}
 svg.wires path:hover{stroke-width:3.75}
 svg.wires path.hot{stroke-width:3.5}
