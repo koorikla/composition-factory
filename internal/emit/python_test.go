@@ -1840,7 +1840,7 @@ class MockRsp:
             "consumer": MockRes(),
         })
 
-# Case 1: optional prefix omitted, status unobserved -> fallback to deterministic default names
+# Case 1: optional prefix omitted, status unobserved -> fallback to deterministic default names for param wires; status-wired consumer is gated
 req1 = types.SimpleNamespace(
     observed=types.SimpleNamespace(
         composite=types.SimpleNamespace(resource={
@@ -1864,9 +1864,8 @@ if worker1_name != "test-xr-worker-0":
     print(f"FAIL: worker name expected 'test-xr-worker-0', got: {worker1_name}")
     sys.exit(1)
 
-consumer1_name = rsp1.desired.resources["consumer"].resource.get("metadata", {}).get("name")
-if consumer1_name != "test-xr-consumer":
-    print(f"FAIL: consumer name expected 'test-xr-consumer', got: {consumer1_name}")
+if rsp1.desired.resources["consumer"].resource:
+    print(f"FAIL: status-wired consumer should be gated while unobserved, got: {rsp1.desired.resources['consumer'].resource}")
     sys.exit(1)
 
 # Case 2: prefix provided and status observed -> use custom names

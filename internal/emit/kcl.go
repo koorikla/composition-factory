@@ -49,14 +49,27 @@ func kclTemplateBody(b *blueprint.Blueprint, crds []schema.CRD) (string, error) 
 		crd := pres.CRD
 		apiVersion := pres.APIVersion
 		annPlan := pres.AnnPlan
+		metaPlan := pres.MetaPlan
 		bodyPlan := pres.BodyPlan
 		envPlan := pres.EnvPlan
 
+		statusGuards := collectStatusGuardExprs(func(f forProviderField) string {
+			return kclRawStatusAccess(f.structured) + " != None"
+		}, annPlan, metaPlan, bodyPlan)
+
 		indent := "    "
+		var conds []string
 		if r.When != "" {
 			condKCL := translateWhenToKCL(r.When)
-			sb.WriteString(fmt.Sprintf("%sif %s:\n", indent, condKCL))
-			indent = "        "
+			if strings.Contains(condKCL, " or ") {
+				condKCL = "(" + condKCL + ")"
+			}
+			conds = append(conds, condKCL)
+		}
+		conds = append(conds, statusGuards...)
+		if len(conds) > 0 {
+			sb.WriteString(fmt.Sprintf("%sif %s:\n", indent, strings.Join(conds, " and ")))
+			indent = indent + "    "
 		}
 
 		if r.ForEach != "" {

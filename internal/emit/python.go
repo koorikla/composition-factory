@@ -51,14 +51,23 @@ func pythonTemplateBody(b *blueprint.Blueprint, crds []schema.CRD) (string, erro
 		crd := pres.CRD
 		apiVersion := pres.APIVersion
 		annPlan := pres.AnnPlan
+		metaPlan := pres.MetaPlan
 		bodyPlan := pres.BodyPlan
 		envPlan := pres.EnvPlan
+
+		statusGuards := collectStatusGuardExprs(func(f forProviderField) string {
+			return pythonRawStatusAccess(f.structured) + " is not None"
+		}, annPlan, metaPlan, bodyPlan)
 
 		indent := "    "
 		if r.When != "" {
 			condPython := translateWhenToPython(r.When, b.Spec.Environment)
 			sb.WriteString(fmt.Sprintf("%sif %s:\n", indent, condPython))
-			indent = "        "
+			indent = indent + "    "
+		}
+		if len(statusGuards) > 0 {
+			sb.WriteString(fmt.Sprintf("%sif %s:\n", indent, strings.Join(statusGuards, " and ")))
+			indent = indent + "    "
 		}
 
 		resKeyExpr := fmt.Sprintf("%q", r.Name)
@@ -345,17 +354,7 @@ func pythonStructuredRHS(s structuredRHS, fallbackRHS string) string {
 		}
 		return expr
 	case rhsStatus:
-		parts := strings.Split(s.statusPath, ".")
-		var sb strings.Builder
-		sb.WriteString(fmt.Sprintf("_get(ocds, %q, \"resource\", \"status\"", s.resource))
-		for _, p := range parts {
-			if p == "" {
-				continue
-			}
-			sb.WriteString(fmt.Sprintf(", %q", p))
-		}
-		sb.WriteString(")")
-		expr := sb.String()
+		expr := pythonRawStatusAccess(s)
 		if s.isByte {
 			return fmt.Sprintf("_b64(%s)", expr)
 		}
@@ -385,6 +384,20 @@ func pythonStructuredRHS(s structuredRHS, fallbackRHS string) string {
 	default:
 		return pythonRHS(fallbackRHS, s.targetType)
 	}
+}
+
+func pythonRawStatusAccess(s structuredRHS) string {
+	parts := strings.Split(s.statusPath, ".")
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("_get(ocds, %q, \"resource\", \"status\"", s.resource))
+	for _, p := range parts {
+		if p == "" {
+			continue
+		}
+		sb.WriteString(fmt.Sprintf(", %q", p))
+	}
+	sb.WriteString(")")
+	return sb.String()
 }
 
 func pythonRHS(rhs string, targetType string) string {

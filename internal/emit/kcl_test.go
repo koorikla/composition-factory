@@ -1589,7 +1589,12 @@ func TestCF433_KCLAnnotationsOptionalGuard(t *testing.T) {
 		t.Fatalf("expected kclBody to contain guarded optional string annotation, got:\n%s", kclBody)
 	}
 
-	expectedStatusGuard := "                if ocds?[\"main-queue\"]?.Resource?.status?.atProvider?.arn != None:\n                    \"example.com/queue-arn\" = str(ocds?[\"main-queue\"]?.Resource?.status?.atProvider?.arn)"
+	expectedResourceGate := "    if ocds?[\"main-queue\"]?.Resource?.status?.atProvider?.arn != None:\n        {\n            apiVersion = \"sqs.aws.m.upbound.io/v1beta1\""
+	if !strings.Contains(kclBody, expectedResourceGate) {
+		t.Fatalf("expected kclBody to gate consumer resource on status wire, got:\n%s", kclBody)
+	}
+
+	expectedStatusGuard := "                    if ocds?[\"main-queue\"]?.Resource?.status?.atProvider?.arn != None:\n                        \"example.com/queue-arn\" = str(ocds?[\"main-queue\"]?.Resource?.status?.atProvider?.arn)"
 	if !strings.Contains(kclBody, expectedStatusGuard) {
 		t.Fatalf("expected kclBody to contain guarded status annotation, got:\n%s", kclBody)
 	}
@@ -1742,7 +1747,7 @@ func TestCF427_KCLOptionalMetadataNameFallback(t *testing.T) {
 		t.Fatalf("kclTemplateBody: %v", err)
 	}
 
-	// Case 1: optional prefix omitted, status unobserved -> fallback to default deterministic names
+	// Case 1: optional prefix omitted, status unobserved -> fallback to default deterministic names for param wires; status-wired consumer is gated
 	cmd1 := exec.Command(dockerBin, "run", "-i", "--rm", "kcllang/kcl:v0.11.0", "kcl", "run",
 		"-D", `params={"oxr": {"metadata": {"name": "test-xr"}, "spec": {"providerName": "default", "replicas": 1}}}`, "-")
 	cmd1.Stdin = strings.NewReader(kclBody)
@@ -1760,8 +1765,8 @@ func TestCF427_KCLOptionalMetadataNameFallback(t *testing.T) {
 	if !strings.Contains(out1Str, "name: test-xr-worker-0") {
 		t.Errorf("expected fallback name: test-xr-worker-0, got:\n%s", out1Str)
 	}
-	if !strings.Contains(out1Str, "name: test-xr-consumer") {
-		t.Errorf("expected fallback name: test-xr-consumer, got:\n%s", out1Str)
+	if strings.Contains(out1Str, "test-xr-consumer") || strings.Contains(out1Str, "composition-resource-name: consumer") {
+		t.Errorf("expected status-wired consumer to be gated while unobserved, got:\n%s", out1Str)
 	}
 
 	// Case 2: prefix provided and status observed -> use custom names

@@ -222,15 +222,23 @@ func writeTemplatePreamble(d *Doc, ti int, b *blueprint.Blueprint) {
 // collectStatusGuards traverses fields and annotations to collect and deduplicate
 // all status wire guards required by the resource. The returned slice is sorted deterministically.
 func collectStatusGuards(fieldLists ...[]forProviderField) []string {
+	return collectStatusGuardExprs(func(f forProviderField) string {
+		return f.guard
+	}, fieldLists...)
+}
+
+// collectStatusGuardExprs traverses fields and annotations to collect and deduplicate
+// status wire guard expressions formatted by formatGuard, sorted deterministically.
+func collectStatusGuardExprs(formatGuard func(forProviderField) string, fieldLists ...[]forProviderField) []string {
 	var guards []string
 	seen := make(map[string]bool)
 	var walk func(flds []forProviderField)
 	walk = func(flds []forProviderField) {
 		for _, f := range flds {
 			if f.structured.kind == rhsStatus && f.guard != "" {
-				if !seen[f.guard] {
-					seen[f.guard] = true
-					guards = append(guards, f.guard)
+				if g := formatGuard(f); g != "" && !seen[g] {
+					seen[g] = true
+					guards = append(guards, g)
 				}
 			}
 			if f.isMap && len(f.entries) > 0 {
