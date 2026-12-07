@@ -241,8 +241,9 @@ func checkResourceRequiredFields(r blueprint.Resource, crd schema.CRD, allowUnco
 
 // CheckOptionalParamWires inspects all resource fields in b wired from XRD parameters (from: params.<name>).
 // For every wire where the parameter is not required (neither required nor required through a parent object)
-// but the target CRD field is marked required in the schema, it returns a diagnostic warning string naming
-// the resource, the parameter, and the field path.
+// but the target CRD field is effectively required (required from the root, or an ancestor branch is required
+// or kept active by another set field), it returns a diagnostic warning string naming the resource, the
+// parameter, and the field path.
 func CheckOptionalParamWires(b *blueprint.Blueprint, crds []schema.CRD) []string {
 	if b == nil {
 		return nil
@@ -274,6 +275,11 @@ func CheckOptionalParamWires(b *blueprint.Blueprint, crds []schema.CRD) []string
 			byPath[br.Path] = br
 		}
 
+		knownNodes := make(map[string]*schema.Node, len(leafFields)+len(branches))
+		walkNodes(nodes, "", knownNodes)
+
+		normFields := normalizeFieldKeys(r.Fields, !crd.Native)
+
 		// Sort field keys for deterministic diagnostic output.
 		fieldKeys := make([]string, 0, len(r.Fields))
 		for p := range r.Fields {
@@ -288,27 +294,8 @@ func CheckOptionalParamWires(b *blueprint.Blueprint, crds []schema.CRD) []string
 				continue
 			}
 
-			sf, ok := byPath[p]
-			if !ok {
-				norm := arrayIdxRE.ReplaceAllString(p, "[0]")
-				sf, ok = byPath[norm]
-			}
-			if !ok {
-				basePath, _, _ := blueprint.ParseFieldPath(p)
-				normBase := arrayIdxRE.ReplaceAllString(basePath, "[0]")
-				sf, ok = byPath[normBase]
-			}
-			if !ok {
-				trimmed := strings.TrimPrefix(p, "spec.forProvider.")
-				sf, ok = byPath[trimmed]
-				if !ok {
-					normTrimmed := arrayIdxRE.ReplaceAllString(trimmed, "[0]")
-					sf, ok = byPath[normTrimmed]
-				}
-			}
-
-			isFieldReq := ok && (sf.Required || sf.RequiredChain)
-			if !isFieldReq {
+			sf, schemaPath, ok := lookupFieldSchema(p, !crd.Native, byPath)
+			if !ok || !isFieldEffectivelyRequired(b, schemaPath, sf, normFields, knownNodes) {
 				continue
 			}
 
@@ -322,6 +309,180 @@ func CheckOptionalParamWires(b *blueprint.Blueprint, crds []schema.CRD) []string
 	}
 
 	return warnings
+}
+
+func normalizeFieldKey(p string, stripForProvider bool) string {
+	if stripForProvider {
+		p = strings.TrimPrefix(p, "spec.forProvider.")
+	}
+	if basePath, mapKey, isMap := blueprint.ParseFieldPath(p); isMap {
+		return basePath + "[" + mapKey + "]"
+	}
+	return p
+}
+
+func normalizeFieldKeys(fields map[string]blueprint.Field, stripForProvider bool) map[string]blueprint.Field {
+	out := make(map[string]blueprint.Field, len(fields))
+	for k, f := range fields {
+		out[normalizeFieldKey(k, stripForProvider)] = f
+	}
+	return out
+}
+
+func lookupFieldSchema(p string, stripForProvider bool, byPath map[string]index.Field) (index.Field, string, bool) {
+	normKey := normalizeFieldKey(p, stripForProvider)
+	if sf, ok := byPath[normKey]; ok {
+		return sf, normKey, true
+	}
+	norm := arrayIdxRE.ReplaceAllString(normKey, "[0]")
+	if sf, ok := byPath[norm]; ok {
+		return sf, normKey, true
+	}
+	basePath, _, isMap := blueprint.ParseFieldPath(normKey)
+	if isMap {
+		if sf, ok := byPath[basePath]; ok {
+			return sf, normKey, true
+		}
+		normBase := arrayIdxRE.ReplaceAllString(basePath, "[0]")
+		if sf, ok := byPath[normBase]; ok {
+			return sf, normKey, true
+		}
+	}
+	return index.Field{}, "", false
+}
+
+// isFieldEffectivelyRequired reports whether a schema-matched field will
+// actually be required at apply time given the other set fields on the resource.
+// A field with RequiredChain is always required; a field that is only Required
+// within an optional ancestor object is only effectively required when every
+// ancestor branch is either required by an active parent or kept emitted by
+// another set field.
+func isFieldEffectivelyRequired(b *blueprint.Blueprint, schemaPath string, sf index.Field, normFields map[string]blueprint.Field, knownNodes map[string]*schema.Node) bool {
+	if !sf.Required && !sf.RequiredChain {
+		return false
+	}
+	if sf.RequiredChain {
+		return true
+	}
+
+	basePath, _, isMap := blueprint.ParseFieldPath(schemaPath)
+	if !isMap {
+		basePath = schemaPath
+	}
+	if isMap && hasUnconditionalOtherMapEntry(b, basePath, schemaPath, normFields) {
+		return false
+	}
+
+	parts := strings.Split(basePath, ".")
+	ancActive := true
+	for i := 1; i < len(parts); i++ {
+		anc := strings.Join(parts[:i], ".")
+		if hasOtherActiveFieldUnder(anc, schemaPath, normFields) {
+			ancActive = true
+			continue
+		}
+		ancNode := lookupSchemaBranchNode(anc, knownNodes)
+		if ancActive && ancNode != nil && ancNode.Required {
+			_, _, indexed := cutArrayIndex(parts[i-1])
+			if indexed && hasUnconditionalOtherArrayElement(b, anc, normFields) {
+				ancActive = false
+			} else {
+				ancActive = true
+			}
+			continue
+		}
+		ancActive = false
+	}
+	return ancActive
+}
+
+func lookupSchemaBranchNode(anc string, knownNodes map[string]*schema.Node) *schema.Node {
+	normAnc := arrayIdxRE.ReplaceAllString(anc, "[0]")
+	if n, ok := knownNodes[normAnc]; ok {
+		return n
+	}
+	if trimmed, ok := strings.CutSuffix(normAnc, "[0]"); ok {
+		return knownNodes[trimmed]
+	}
+	return nil
+}
+
+func hasOtherActiveFieldUnder(anc, selfPath string, fields map[string]blueprint.Field) bool {
+	for k, f := range fields {
+		if isFieldEmpty(f) {
+			continue
+		}
+		if k == selfPath || strings.HasPrefix(k, selfPath+".") || strings.HasPrefix(k, selfPath+"[") {
+			continue
+		}
+		if k == anc || strings.HasPrefix(k, anc+".") || strings.HasPrefix(k, anc+"[") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasUnconditionalOtherMapEntry(b *blueprint.Blueprint, basePath, selfPath string, fields map[string]blueprint.Field) bool {
+	prefix := basePath + "["
+	for k, f := range fields {
+		if k == selfPath || !strings.HasPrefix(k, prefix) {
+			continue
+		}
+		if isFieldUnconditional(b, f) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasUnconditionalOtherArrayElement(b *blueprint.Blueprint, anc string, fields map[string]blueprint.Field) bool {
+	open := strings.LastIndex(anc, "[")
+	if open <= 0 {
+		return false
+	}
+	arrPrefix := anc[:open+1]
+	for k, f := range fields {
+		if !strings.HasPrefix(k, arrPrefix) {
+			continue
+		}
+		if k == anc || strings.HasPrefix(k, anc+".") || strings.HasPrefix(k, anc+"[") {
+			continue
+		}
+		if isFieldUnconditional(b, f) {
+			return true
+		}
+	}
+	return false
+}
+
+func isFieldUnconditional(b *blueprint.Blueprint, f blueprint.Field) bool {
+	if f.Value != "" || f.Raw != "" || f.Template != "" {
+		return true
+	}
+	from := strings.TrimSpace(f.From)
+	if from == "" {
+		return false
+	}
+	ref, err := blueprint.ParseFrom(from)
+	if err != nil {
+		return false
+	}
+	if ref.Param != "" {
+		return isXRDParamRequired(b.Spec.XRD, ref.Param)
+	}
+	if ref.Env != "" && b != nil {
+		envDecl, ok := b.Spec.Environment[ref.Env]
+		return ok && envDecl.Default != ""
+	}
+	if ref.IsMetadataName() && b != nil {
+		if target := b.ResourceNamed(ref.Resource); target != nil {
+			if targetName, ok := targetCustomNameField(target); ok {
+				return targetName.Value != "" || targetName.Raw != "" || targetName.Template != ""
+			}
+		}
+		return true
+	}
+	return false
 }
 
 func isXRDParamRequired(xrd blueprint.XRD, paramPath string) bool {
