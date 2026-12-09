@@ -40,13 +40,17 @@ Welcome to Composition Factory — the visual canvas and schema-aware generator 
 
 Composition Factory includes curated starter blueprints accessible via the **Examples** topbar button or the **Guide** tab:
 
-- ⚡ **AWS IRSA (IAM Role + EKS ServiceAccount)**: Production-ready IAM Role with scoped assume-role trust policy template and native K8s ServiceAccount wired to the Role's observed ARN via `eks.amazonaws.com/role-arn` annotation and STS regional endpoints.
-- 🗄️ **AWS RDS PostgreSQL**: Production-grade AWS RDS PostgreSQL Instance with storage autoscaling, backup retention, engine versioning, deletion protection, and credentials connection secret envelope.
-- 📦 **Full-Stack Microservice App**: Full-stack application composition combining native Kubernetes `Deployment` & `Service` with an AWS `Queue`, IAM IRSA `Role`, and AWS RDS PostgreSQL database.
-- 🌐 **Cloud-Agnostic Web Workload**: Zero-dependency cloud-agnostic application composing native Kubernetes `Deployment`, `Service`, `ConfigMap`, and `ServiceAccount` with full environment & port wiring.
-- ⏱️ **Cloud-Agnostic Scheduled CronJob**: Periodic batch task orchestration composing native Kubernetes `CronJob`, `ConfigMap`, and `ServiceAccount` with cron scheduling and concurrency policies.
+- ⚡ **AWS IRSA (IAM Role + EKS ServiceAccount)**: Production-ready IAM Role with scoped AssumeRole trust policy, S3 permissions policy, and native K8s ServiceAccount with role-arn status annotation wire.
+- 🗄️ **AWS RDS PostgreSQL Database**: Production-grade RDS PostgreSQL instance with storage autoscaling, backup retention, engine versioning, deletion protection, and credentials connection secret envelope.
+- 📦 **Full-Stack Microservice (App + SQS + IRSA + RDS)**: Full-stack microservice composition combining native K8s Deployment & Service with an AWS SQS queue, IAM IRSA ServiceAccount, and AWS RDS PostgreSQL database.
+- 🌐 **Cloud-Agnostic Web Workload**: Zero-dependency cloud-agnostic application composing native Kubernetes Deployment, Service, ConfigMap, and ServiceAccount with full environment & port wiring.
+- ⏱️ **Cloud-Agnostic Scheduled CronJob**: Periodic batch task orchestration composing native Kubernetes CronJob, ConfigMap, and ServiceAccount with cron scheduling and concurrency policies.
 - 🪣 **AWS S3 Secure Storage Bucket**: Secure AWS S3 Bucket with server-side encryption, versioning configuration, and strict public access block controls.
 - 📬 **AWS SQS Queue with Dead Letter Queue**: Resilient AWS SQS messaging topology with Main Queue, Dead Letter Queue (DLQ), and Queue Policy status wire.
+- ☁️ **Google Cloud Storage Bucket**: Production-ready Google Cloud Storage bucket with configurable location, storage class, and object versioning.
+- 🐘 **Azure Flexible Server PostgreSQL**: Production-ready Azure Database for PostgreSQL Flexible Server with compute sizing, storage allocation, and integrated firewall rule.
+- 🧩 **Cloud-Agnostic Portable Database**: Zero-dependency portable database abstraction composing an in-cluster PostgreSQL StatefulSet, Service, and credentials Secret.
+- 🔐 **External Secrets Operator Integration**: Kubernetes secret synchronization topology integrating External Secrets Operator with vault backends via SecretStore and ExternalSecret annotations.
 
 ---
 

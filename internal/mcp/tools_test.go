@@ -2,10 +2,15 @@ package mcp
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/koorikla/compositionfactory/internal/examples"
 )
 
 func TestEmptyIdentifierArgumentsRejected(t *testing.T) {
@@ -208,5 +213,95 @@ spec:
 
 	if s.reload(t).Metadata.Name != "test-adopted-mcp-occ" {
 		t.Errorf("reloaded blueprint name = %q, want test-adopted-mcp-occ", s.reload(t).Metadata.Name)
+	}
+}
+
+func TestGuideStarterBlueprintsMatchExamples(t *testing.T) {
+	guidePath := filepath.Join("..", "..", "docs", "guide.md")
+	data, err := os.ReadFile(guidePath)
+	if err != nil {
+		t.Fatalf("read docs/guide.md: %v", err)
+	}
+	content := string(data)
+
+	const startHeading = "## 4. Starter Blueprints"
+	start := strings.Index(content, startHeading)
+	if start == -1 {
+		t.Fatalf("docs/guide.md missing %q section", startHeading)
+	}
+	section := content[start:]
+	if next := strings.Index(section[len(startHeading):], "\n## "); next != -1 {
+		section = section[:len(startHeading)+next]
+	}
+
+	if strings.Contains(section, "STS regional endpoints") {
+		t.Errorf("docs/guide.md §4 still contains stale irsa description mentioning %q", "STS regional endpoints")
+	}
+	if strings.Contains(section, "**Full-Stack Microservice App**") {
+		t.Errorf("docs/guide.md §4 still contains stale k8s-app title %q", "Full-Stack Microservice App")
+	}
+
+	bulletRe := regexp.MustCompile(`(?m)^- .*?\*\*([^*]+)\*\*:\s*(.+)$`)
+	matches := bulletRe.FindAllStringSubmatch(section, -1)
+	want := examples.All()
+	if len(matches) != len(want) {
+		t.Fatalf("docs/guide.md §4 lists %d starter blueprints, want %d", len(matches), len(want))
+	}
+	for i, ex := range want {
+		gotName, gotDesc := matches[i][1], strings.TrimSpace(matches[i][2])
+		if gotName != ex.Name {
+			t.Errorf("starter[%d] (%s) name = %q, want %q", i, ex.ID, gotName, ex.Name)
+		}
+		if gotDesc != ex.Description {
+			t.Errorf("starter[%d] (%s) description = %q, want %q", i, ex.ID, gotDesc, ex.Description)
+		}
+	}
+}
+
+func TestAddParameterDescriptionSupportsNestedObjectMembers(t *testing.T) {
+	s := newStack(t)
+	res, err := s.session.ListTools(context.Background(), &sdk.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+
+	var desc string
+	for _, tool := range res.Tools {
+		if tool.Name == "add_parameter" {
+			desc = tool.Description
+			break
+		}
+	}
+	if desc == "" {
+		t.Fatal("add_parameter tool not found in ListTools")
+	}
+
+	for _, stale := range []string{"scalar member types only", "one level deep"} {
+		if strings.Contains(desc, stale) {
+			t.Errorf("add_parameter description still contains stale limitation %q: %s", stale, desc)
+		}
+	}
+	if !strings.Contains(desc, "nested") {
+		t.Errorf("add_parameter description should document nested object members: %s", desc)
+	}
+
+	// Verify add_parameter accepts recursively nested object members end-to-end.
+	s.toolOK(t, "add_parameter", map[string]any{
+		"name": "networkConfig",
+		"parameter": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"tls": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"enabled": map[string]any{"type": "boolean"},
+					},
+				},
+			},
+		},
+	})
+	p := s.reload(t).Spec.XRD.Parameters["networkConfig"]
+	if p.Properties["tls"].Properties["enabled"].Type != "boolean" {
+		t.Fatalf("nested object member did not persist: %+v", p)
 	}
 }

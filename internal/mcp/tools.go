@@ -113,7 +113,8 @@ func (s *server) register(srv *sdk.Server) {
 			"are type (string|integer|number|boolean|object — required), required (boolean), enum " +
 			"(array of strings), default (string; also used as the template default), description, " +
 			"and — on type object only — properties (a map of member name to the same declaration " +
-			"shape, scalar member types only, one level deep; members are wired as " +
+			"shape, supporting scalar types and recursively nested object members with no default " +
+			"or enum on object members; members are wired as dotted paths such as " +
 			"params.<name>.<member>); omitted keys mean unset, unknown keys are rejected. Returns " +
 			"the updated document.",
 	}
