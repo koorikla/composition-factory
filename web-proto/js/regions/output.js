@@ -714,6 +714,10 @@ function collectRawFields(doc) {
   return raws;
 }
 
+function docEngine(doc) {
+  return (doc && doc.spec && doc.spec.emit && doc.spec.emit.engine) || "go-templating";
+}
+
 function drawWarn(doc) {
   if (editor && !editor.hidden) {
     if (el.warn) el.warn.hidden = true;
@@ -732,10 +736,12 @@ function drawWarn(doc) {
     }).join(", ");
 
     var noun = count === 1 ? "1 field uses a raw template" : (count + " fields use raw templates");
-    var pronoun = count === 1 ? "it" : "them";
+    var tail = docEngine(doc) === "go-templating"
+      ? "; <code>missingkey=error</code> still guards " + (count === 1 ? "it" : "them") + "."
+      : ".";
 
     el.warn.innerHTML = "<span>▲</span><span>" + noun + " (" + linksHtml +
-      ") — raw values bypass CRD schema validation; <code>missingkey=error</code> still guards " + pronoun + ".</span>";
+      ") — raw values bypass CRD schema validation" + tail + "</span>";
   } else {
     el.warn.hidden = true;
     el.warn.innerHTML = "";
@@ -793,7 +799,7 @@ function drawTopbar(doc) {
         }
       }
       if (el.engineSel && Array.isArray(r.engines) && r.engines.length > 0) {
-        var curDocEngine = (store.state.doc && store.state.doc.spec && store.state.doc.spec.emit && store.state.doc.spec.emit.engine) || "go-templating";
+        var curDocEngine = docEngine(store.state.doc);
         el.engineSel.innerHTML = r.engines.map(function (eng) {
           return '<option value="' + esc(eng) + '">' + esc(eng) + '</option>';
         }).join("");
@@ -805,7 +811,7 @@ function drawTopbar(doc) {
       if (el.engineSel && el.engineSel.options.length === 0) {
         el.engineSel.innerHTML = '<option value="go-templating">go-templating</option><option value="kcl">kcl</option><option value="python">python</option>';
       }
-      var curDocEngine = (store.state.doc && store.state.doc.spec && store.state.doc.spec.emit && store.state.doc.spec.emit.engine) || "go-templating";
+      var curDocEngine = docEngine(store.state.doc);
       syncTplSourceState(curDocEngine);
     });
   }
@@ -1213,8 +1219,7 @@ function bindOutputEvents() {
         if (doc) {
           store.generate(false);
         } else if (el.engineSel) {
-          var curDoc = store.state.doc;
-          var curEng = (curDoc && curDoc.spec && curDoc.spec.emit && curDoc.spec.emit.engine) || "go-templating";
+          var curEng = docEngine(store.state.doc);
           el.engineSel.value = curEng;
           syncTplSourceState(curEng);
         }
@@ -1224,7 +1229,7 @@ function bindOutputEvents() {
 
   if (el.tplSource) {
     el.tplSource.addEventListener("change", function () {
-      var curEng = (store.state.doc && store.state.doc.spec && store.state.doc.spec.emit && store.state.doc.spec.emit.engine) || "go-templating";
+      var curEng = docEngine(store.state.doc);
       if (curEng !== "go-templating") {
         el.tplSource.value = "Inline";
         return;
@@ -1281,9 +1286,8 @@ function bindOutputStoreSubscriptions() {
     }
     drawTopbar(doc);
     drawWarn(doc);
-    var curEng = "go-templating";
+    var curEng = docEngine(doc);
     if (el.engineSel) {
-      curEng = (doc && doc.spec && doc.spec.emit && doc.spec.emit.engine) || "go-templating";
       if (el.engineSel.value !== curEng) {
         el.engineSel.value = curEng;
       }
@@ -1388,7 +1392,7 @@ export function init(rootEl, deps) {
 
   /* ---------- first paint ---------- */
   buildTabs();
-  var initialEng = (store.state.doc && store.state.doc.spec && store.state.doc.spec.emit && store.state.doc.spec.emit.engine) || "go-templating";
+  var initialEng = docEngine(store.state.doc);
   syncTplSourceState(initialEng);
   if (store.state.doc) {
     lastDocJson = JSON.stringify(store.state.doc);
