@@ -21,7 +21,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
     -o /bin/cf ./cmd/cf
 
 # Final minimal runtime image for the target architecture
-FROM alpine:3.24
+FROM alpine:3.25
 
 RUN apk add --no-cache ca-certificates tzdata && \
     addgroup -S cf && adduser -S cf -G cf -h /home/cf && \
