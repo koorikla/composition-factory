@@ -1,7 +1,7 @@
 // Slice 32 — status.atProvider outputs display on cards like inputs do, and
 // other objects can wire from them (object-depends-on-object).
 const { test, expect } = require('@playwright/test')
-const { resetDoc, ENGINE, guardPageErrors } = require('./helpers')
+const { resetDoc, ENGINE, guardPageErrors, settledBox } = require('./helpers')
 guardPageErrors()
 
 test.beforeEach(async ({ request }) => {
@@ -18,7 +18,11 @@ test('a card shows status outputs (atProvider) alongside its inputs', async ({ p
   const label = await out.locator('.nm').textContent()
   expect(label).not.toMatch(/atProvider|^status\./)   // short labels, prefix in the title only
   const align = await out.evaluate(el => getComputedStyle(el).justifyContent)
-  expect(align).toBe('flex-end')                       // outputs read on the right
+  // Chromium 159+ (Playwright 1.65.2) serializes `justify-content: flex-end` as `flow-end`
+  expect(['flex-end', 'flow-end']).toContain(align)    // outputs read on the right
+  const outBox = await settledBox(out)
+  const nmBox = await settledBox(out.locator('.nm'))
+  expect(nmBox.x - outBox.x).toBeGreaterThan((outBox.x + outBox.width) - (nmBox.x + nmBox.width))
 })
 
 test('the inspector can wire a field FROM another object status output', async ({ page, request }) => {
