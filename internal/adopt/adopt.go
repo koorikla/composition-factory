@@ -1420,7 +1420,7 @@ func matchObservedStatus(s string) (srcRes, targetKind, targetField string, ok b
 	return srcRes, targetKind, targetField, true
 }
 
-func matchResourceRef(s string) string {
+func matchSimpleXRResourceRef(s string) string {
 	trimmed := strings.TrimSpace(s)
 	if m := reXRResourceRef.FindStringSubmatch(trimmed); len(m) > 1 && m[0] == trimmed {
 		for i := 1; i < len(m); i++ {
@@ -1430,6 +1430,407 @@ func matchResourceRef(s string) string {
 		}
 	}
 	return ""
+}
+
+func matchResourceRefWithWire(s string) (string, string) {
+	if res := matchSimpleXRResourceRef(s); res != "" {
+		return res, ""
+	}
+	if res, wire, ok := matchTernaryMetadataNameRef(s); ok {
+		return res, wire
+	}
+	return "", ""
+}
+
+func matchResourceRef(s string) string {
+	res, _ := matchResourceRefWithWire(s)
+	return res
+}
+
+func advanceGoTemplateQuote(c byte, quote *byte, escaped *bool) bool {
+	if *quote == 0 {
+		return false
+	}
+	if *escaped {
+		*escaped = false
+		return true
+	}
+	if *quote != '`' && c == '\\' {
+		*escaped = true
+		return true
+	}
+	if c == *quote {
+		*quote = 0
+	}
+	return true
+}
+
+func stripGoTemplateAction(s string) (string, bool) {
+	trimmed := strings.TrimSpace(s)
+	if len(trimmed) < 4 || !strings.HasPrefix(trimmed, "{{") || !strings.HasSuffix(trimmed, "}}") {
+		return "", false
+	}
+	var quote byte
+	escaped := false
+	for i := 2; i < len(trimmed)-2; i++ {
+		c := trimmed[i]
+		if advanceGoTemplateQuote(c, &quote, &escaped) {
+			continue
+		}
+		if c == '"' || c == '\'' || c == '`' {
+			quote = c
+			continue
+		}
+		if c == '}' && trimmed[i+1] == '}' {
+			return "", false
+		}
+	}
+	if quote != 0 {
+		return "", false
+	}
+	inner := trimmed[2 : len(trimmed)-2]
+	inner = strings.TrimPrefix(inner, "-")
+	inner = strings.TrimSuffix(inner, "-")
+	return strings.TrimSpace(inner), true
+}
+
+func stripOuterParens(s string) string {
+	s = strings.TrimSpace(s)
+	for len(s) >= 2 && s[0] == '(' && s[len(s)-1] == ')' {
+		depth := 0
+		var quote byte
+		escaped := false
+		wrapsAll := true
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			if advanceGoTemplateQuote(c, &quote, &escaped) {
+				continue
+			}
+			switch c {
+			case '"', '\'', '`':
+				quote = c
+			case '(':
+				depth++
+			case ')':
+				depth--
+				if depth == 0 && i < len(s)-1 {
+					wrapsAll = false
+				}
+			}
+			if !wrapsAll {
+				break
+			}
+		}
+		if !wrapsAll || depth != 0 || quote != 0 {
+			break
+		}
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	return s
+}
+
+func stripTrailingQuoteB64Filters(expr string) string {
+	for {
+		expr = stripOuterParens(expr)
+		lastPipe := -1
+		depth := 0
+		var quote byte
+		escaped := false
+		for i := 0; i < len(expr); i++ {
+			c := expr[i]
+			if advanceGoTemplateQuote(c, &quote, &escaped) {
+				continue
+			}
+			switch c {
+			case '"', '\'', '`':
+				quote = c
+			case '(':
+				depth++
+			case ')':
+				depth--
+			case '|':
+				if depth == 0 {
+					lastPipe = i
+				}
+			}
+		}
+		if lastPipe == -1 {
+			return expr
+		}
+		tail := strings.TrimSpace(expr[lastPipe+1:])
+		if tail == "quote" || tail == "b64enc" {
+			expr = strings.TrimSpace(expr[:lastPipe])
+			continue
+		}
+		return expr
+	}
+}
+
+func splitGoTemplateArgs(expr string) ([]string, bool) {
+	var args []string
+	start := -1
+	depth := 0
+	var quote byte
+	escaped := false
+	for i := 0; i < len(expr); i++ {
+		c := expr[i]
+		if advanceGoTemplateQuote(c, &quote, &escaped) {
+			continue
+		}
+		switch c {
+		case '"', '\'', '`':
+			if start == -1 {
+				start = i
+			}
+			quote = c
+		case '(':
+			if start == -1 {
+				start = i
+			}
+			depth++
+		case ')':
+			if depth == 0 {
+				return nil, false
+			}
+			depth--
+		case ' ', '\t', '\n', '\r':
+			if depth == 0 && start != -1 {
+				args = append(args, expr[start:i])
+				start = -1
+			}
+		default:
+			if start == -1 {
+				start = i
+			}
+		}
+	}
+	if depth != 0 || quote != 0 {
+		return nil, false
+	}
+	if start != -1 {
+		args = append(args, expr[start:])
+	}
+	return args, true
+}
+
+func unquoteGoTemplateStr(tok string) (string, bool) {
+	if len(tok) < 2 {
+		return "", false
+	}
+	if tok[0] == '"' && tok[len(tok)-1] == '"' {
+		u, err := strconv.Unquote(tok)
+		if err != nil {
+			return "", false
+		}
+		return u, true
+	}
+	if (tok[0] == '\'' && tok[len(tok)-1] == '\'') || (tok[0] == '`' && tok[len(tok)-1] == '`') {
+		return tok[1 : len(tok)-1], true
+	}
+	return "", false
+}
+
+func parseSpecRootPath(tok string) ([]string, bool) {
+	tok = stripOuterParens(tok)
+	for _, prefix := range []string{
+		"$.observed.composite.resource.spec",
+		".observed.composite.resource.spec",
+		"$spec",
+		"$.spec",
+		".spec",
+	} {
+		if tok == prefix {
+			return nil, true
+		}
+		if strings.HasPrefix(tok, prefix+".") {
+			rest := tok[len(prefix)+1:]
+			if !isValidParamIdentifier(rest) {
+				return nil, false
+			}
+			return strings.Split(rest, "."), true
+		}
+	}
+	return nil, false
+}
+
+func parseTernaryValueArg(arg string) (string, []string, bool) {
+	inner := stripOuterParens(arg)
+	toks, ok := splitGoTemplateArgs(inner)
+	if !ok || len(toks) == 0 {
+		return "", nil, false
+	}
+	if len(toks) == 1 {
+		if strings.HasPrefix(toks[0], "$env.") {
+			key := strings.TrimPrefix(toks[0], "$env.")
+			if isFlatParamIdentifier(key) {
+				return "env", []string{key}, true
+			}
+			return "", nil, false
+		}
+		if segs, ok := parseSpecRootPath(toks[0]); ok && len(segs) > 0 {
+			return "params", segs, true
+		}
+		return "", nil, false
+	}
+	if len(toks) != 3 || toks[0] != "index" {
+		return "", nil, false
+	}
+	target := stripOuterParens(toks[1])
+	leaf, ok := unquoteGoTemplateStr(toks[2])
+	if !ok || leaf == "" {
+		return "", nil, false
+	}
+	if target == "$env" {
+		if !isFlatParamIdentifier(leaf) {
+			return "", nil, false
+		}
+		return "env", []string{leaf}, true
+	}
+	if prefixSegs, ok := parseSpecRootPath(target); ok {
+		if len(prefixSegs) == 0 {
+			if !isValidParamIdentifier(leaf) {
+				return "", nil, false
+			}
+			return "params", strings.Split(leaf, "."), true
+		}
+		segs := append(prefixSegs, leaf)
+		if !isValidParamIdentifier(strings.Join(segs, ".")) {
+			return "", nil, false
+		}
+		return "params", segs, true
+	}
+	digToks, ok := splitGoTemplateArgs(target)
+	if !ok || len(digToks) < 4 || digToks[0] != "dig" || digToks[len(digToks)-2] != "dict" {
+		return "", nil, false
+	}
+	rootSegs, ok := parseSpecRootPath(digToks[len(digToks)-1])
+	if !ok {
+		return "", nil, false
+	}
+	segs := make([]string, 0, len(rootSegs)+len(digToks)-2)
+	segs = append(segs, rootSegs...)
+	for _, dt := range digToks[1 : len(digToks)-2] {
+		seg, ok := unquoteGoTemplateStr(dt)
+		if !ok || seg == "" {
+			return "", nil, false
+		}
+		segs = append(segs, seg)
+	}
+	segs = append(segs, leaf)
+	if !isValidParamIdentifier(strings.Join(segs, ".")) {
+		return "", nil, false
+	}
+	return "params", segs, true
+}
+
+func matchTernaryHasKeyCond(condArg, kind string, segs []string) bool {
+	inner := stripOuterParens(condArg)
+	toks, ok := splitGoTemplateArgs(inner)
+	if !ok || len(toks) == 0 {
+		return false
+	}
+	parseSingleHasKey := func(t []string) (bool, []string, bool) {
+		if len(t) != 3 || t[0] != "hasKey" {
+			return false, nil, false
+		}
+		leaf, ok := unquoteGoTemplateStr(t[2])
+		if !ok || leaf == "" {
+			return false, nil, false
+		}
+		target := stripOuterParens(t[1])
+		if target == "$env" {
+			return true, []string{leaf}, true
+		}
+		if prefixSegs, ok := parseSpecRootPath(target); ok {
+			return false, append(prefixSegs, leaf), true
+		}
+		return false, nil, false
+	}
+
+	if kind == "env" {
+		if len(segs) != 1 {
+			return false
+		}
+		isEnv, path, ok := parseSingleHasKey(toks)
+		return ok && isEnv && len(path) == 1 && path[0] == segs[0]
+	}
+
+	var checks [][]string
+	switch toks[0] {
+	case "hasKey":
+		isEnv, path, ok := parseSingleHasKey(toks)
+		if !ok || isEnv {
+			return false
+		}
+		checks = [][]string{path}
+	case "and":
+		if len(toks) < 2 {
+			return false
+		}
+		for _, sub := range toks[1:] {
+			subToks, ok := splitGoTemplateArgs(stripOuterParens(sub))
+			if !ok {
+				return false
+			}
+			isEnv, path, ok := parseSingleHasKey(subToks)
+			if !ok || isEnv {
+				return false
+			}
+			checks = append(checks, path)
+		}
+	default:
+		return false
+	}
+
+	if len(checks) == 0 || len(checks) > len(segs) {
+		return false
+	}
+	start := len(segs) - len(checks)
+	for i, p := range checks {
+		want := segs[:start+i+1]
+		if len(p) != len(want) {
+			return false
+		}
+		for j := range want {
+			if p[j] != want[j] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// matchTernaryMetadataNameRef matches CF-525's single-expression Go-template
+// fallback for sibling references to a resource whose metadata.name is wired
+// to an optional parameter (including nested dig) or an un-defaulted env key:
+//
+//	{{ ternary (index $spec "saName") (printf "%s-sa" $xr) (hasKey $spec "saName") | quote }}
+//
+// Returns the fallback target resource name and the normalized wire (e.g.
+// "params.saName" or "env.saName").
+func matchTernaryMetadataNameRef(s string) (string, string, bool) {
+	inner, ok := stripGoTemplateAction(s)
+	if !ok {
+		return "", "", false
+	}
+	core := stripTrailingQuoteB64Filters(inner)
+	toks, ok := splitGoTemplateArgs(core)
+	if !ok || len(toks) != 4 || toks[0] != "ternary" {
+		return "", "", false
+	}
+	kind, segs, ok := parseTernaryValueArg(toks[1])
+	if !ok {
+		return "", "", false
+	}
+	fbInner := stripOuterParens(toks[2])
+	resName := matchSimpleXRResourceRef("{{ " + fbInner + " }}")
+	if resName == "" {
+		return "", "", false
+	}
+	if !matchTernaryHasKeyCond(toks[3], kind, segs) {
+		return "", "", false
+	}
+	return resName, kind + "." + strings.Join(segs, "."), true
 }
 
 func isReservedCompositeField(name string) bool {
@@ -3170,15 +3571,18 @@ func summarizeElseLines(elseLines []indexedLine) string {
 	return summary
 }
 
-func matchLoopedXRResourceRef(s string) string {
+func matchLoopedXRResourceRefWithWire(s string) (string, string) {
 	trimmed := strings.TrimSpace(s)
 	if m := reLoopedXRRefMeta.FindStringSubmatch(trimmed); len(m) >= 3 {
 		if m[1] != "" {
-			return m[1]
+			return m[1], ""
 		}
-		return m[2]
+		return m[2], ""
 	}
-	return ""
+	if m := reLoopedPrintfMeta.FindStringSubmatch(trimmed); len(m) >= 2 {
+		return matchResourceRefWithWire("{{ " + strings.TrimSpace(m[1]) + " }}")
+	}
+	return "", ""
 }
 
 func normalizeLoopedMetadataName(res *blueprint.Resource, nameMapping map[string]string, bp *blueprint.Blueprint, tracker *paramDefaultTracker) {
@@ -5218,11 +5622,13 @@ func rewriteStatusReferences(bp *blueprint.Blueprint, nameMapping map[string]str
 	resolveResourceRefs(bp, nameMapping)
 }
 
-// resolveResourceRefs promotes raw {{ $xr }}-<suffix> / printf "%s-<suffix>" $xr
-// (and looped {{ printf "%s-<suffix>-%d" $xr $i }} on metadata.name) expressions
-// into resources.<name>.metadata.name wires only when <suffix> resolves to a
-// distinct, unlooped composed resource in the blueprint; otherwise the raw
-// expression is preserved.
+// resolveResourceRefs promotes raw {{ $xr }}-<suffix> / printf "%s-<suffix>" $xr,
+// CF-525 ternary metadata.name fallback expressions, and looped
+// {{ printf "%s-<suffix>-%d" $xr $i }} / {{ printf "%s-%d" (ternary ...) $i }}
+// on metadata.name into resources.<name>.metadata.name wires only when <suffix>
+// resolves to a distinct, unlooped composed resource in the blueprint (and, for
+// ternary fallbacks, the target resource's metadata.name matches the wire);
+// otherwise the raw expression is preserved.
 func resolveResourceRefs(bp *blueprint.Blueprint, nameMapping map[string]string) {
 	if bp == nil || len(bp.Spec.Resources) == 0 {
 		return
@@ -5232,9 +5638,9 @@ func resolveResourceRefs(bp *blueprint.Blueprint, nameMapping map[string]string)
 			if f.Raw == "" || f.From != "" {
 				continue
 			}
-			srcRes := matchResourceRef(f.Raw)
+			srcRes, wireFrom := matchResourceRefWithWire(f.Raw)
 			if srcRes == "" && allowLoopedMeta && r.ForEach != "" && k == "metadata.name" {
-				srcRes = matchLoopedXRResourceRef(f.Raw)
+				srcRes, wireFrom = matchLoopedXRResourceRefWithWire(f.Raw)
 			}
 			if srcRes == "" {
 				continue
@@ -5246,6 +5652,9 @@ func resolveResourceRefs(bp *blueprint.Blueprint, nameMapping map[string]string)
 			if decl == nil || decl.Name == r.Name || decl.ForEach != "" {
 				continue
 			}
+			if wireFrom != "" && !resourceMetadataMatchesWire(bp, decl, wireFrom, nameMapping, nil) {
+				continue
+			}
 			fields[k] = blueprint.Field{From: "resources." + decl.Name + ".metadata.name"}
 		}
 	}
@@ -5254,6 +5663,67 @@ func resolveResourceRefs(bp *blueprint.Blueprint, nameMapping map[string]string)
 		resolveFieldMap(r, r.Fields, true)
 		resolveFieldMap(r, r.Annotations, false)
 	}
+}
+
+func resourceMetadataMatchesWire(bp *blueprint.Blueprint, decl *blueprint.Resource, wireFrom string, nameMapping map[string]string, visited map[string]bool) bool {
+	if bp == nil || decl == nil || wireFrom == "" {
+		return false
+	}
+	if visited == nil {
+		visited = make(map[string]bool)
+	}
+	if visited[decl.Name] {
+		return false
+	}
+	visited[decl.Name] = true
+
+	var f blueprint.Field
+	var found bool
+	for _, key := range []string{"metadata.name", "name"} {
+		if cand, ok := decl.Fields[key]; ok && (cand.From != "" || cand.Raw != "") {
+			f = cand
+			found = true
+			break
+		}
+	}
+	if !found && decl.Envelope != nil {
+		for _, key := range []string{"metadata.name", "name"} {
+			if cand, ok := decl.Envelope[key]; ok && (cand.From != "" || cand.Raw != "") {
+				f = cand
+				found = true
+				break
+			}
+		}
+	}
+	if !found {
+		return false
+	}
+	if f.From != "" {
+		if f.From == wireFrom {
+			return true
+		}
+		if ref, err := blueprint.ParseFrom(f.From); err == nil && ref.IsMetadataName() {
+			nextName := ref.Resource
+			if nameMapping != nil && nameMapping[nextName] != "" {
+				nextName = nameMapping[nextName]
+			}
+			return resourceMetadataMatchesWire(bp, bp.ResourceNamed(nextName), wireFrom, nameMapping, visited)
+		}
+		return false
+	}
+	if f.Raw != "" {
+		if resName, rawWire, ok := matchTernaryMetadataNameRef(f.Raw); ok && rawWire == wireFrom {
+			if resName == decl.Name || (nameMapping != nil && nameMapping[resName] == decl.Name) {
+				return true
+			}
+			nextName := resName
+			if nameMapping != nil && nameMapping[nextName] != "" {
+				nextName = nameMapping[nextName]
+			}
+			return resourceMetadataMatchesWire(bp, bp.ResourceNamed(nextName), wireFrom, nameMapping, visited)
+		}
+	}
+	return false
 }
 
 // rawReferencesResource checks whether a raw template/expression string contains
