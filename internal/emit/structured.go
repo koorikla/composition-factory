@@ -27,20 +27,21 @@ const (
 // structuredRHS represents a typed, backend-independent representation of a field,
 // annotation, or envelope assignment.
 type structuredRHS struct {
-	kind       rhsKind
-	value      string   // For Literal, Raw, or Template name
-	param      string   // e.g. "region", "net.cidr"
-	paramSegs  []string // e.g. ["net", "cidr"]
-	resource   string   // Source resource name for status ref
-	statusPath string   // e.g. "atProvider.arn"
-	optional   bool     // Whether this field is optional/conditional
-	guard      string   // Go-template guard expression
-	rawExpr    string   // Go-template dereference expression without {{ }}
-	targetType string   // "string", "integer", "number", "boolean", "array", "map"
-	sourceType string   // Source type of param/status/env leaf: "string", "integer", "number", "boolean"
-	envDefault string   // Declared default for rhsEnv if any
-	hasEnvDef  bool     // Whether an environment default was declared
-	isByte     bool     // Whether target is a byte/base64 target (Secret data or format: byte)
+	kind         rhsKind
+	value        string   // For Literal, Raw, or Template name
+	param        string   // e.g. "region", "net.cidr"
+	paramSegs    []string // e.g. ["net", "cidr"]
+	resource     string   // Source resource name for status ref
+	statusPath   string   // e.g. "atProvider.arn"
+	optional     bool     // Whether this field is optional/conditional
+	guard        string   // Go-template guard expression
+	rawExpr      string   // Go-template dereference expression without {{ }}
+	targetType   string   // "string", "integer", "number", "boolean", "array", "map"
+	sourceType   string   // Source type of param/status/env leaf: "string", "integer", "number", "boolean"
+	envDefault   string   // Declared default for rhsEnv if any
+	hasEnvDef    bool     // Whether an environment default was declared
+	isByte       bool     // Whether target is a byte/base64 target (Secret data or format: byte)
+	metaFallback string   // Target resource name for <xr>-<target> fallback when target's optional/env name wire is absent
 }
 
 func isByteTarget(node *schema.Node, r blueprint.Resource, p string, isMap bool) bool {
@@ -118,6 +119,15 @@ func resolveMetadataNameRef(r blueprint.Resource, what string, ref blueprint.Fro
 		if sTarget.kind == rhsLiteral && sTarget.rawExpr == "" {
 			sTarget.rawExpr = fmt.Sprintf("%q", sTarget.value)
 		}
+		if (sTarget.kind == rhsParam || sTarget.kind == rhsEnv) && (sTarget.optional || guardTarget != "") && sTarget.metaFallback == "" {
+			fallbackExpr := goMetadataNameFallbackExpr(sTarget, guardTarget, ref.Resource)
+			sTarget.metaFallback = ref.Resource
+			sTarget.optional = false
+			sTarget.guard = ""
+			sTarget.rawExpr = fallbackExpr
+			rhsTarget = fmt.Sprintf("{{ %s | quote }}", fallbackExpr)
+			guardTarget = ""
+		}
 		return sTarget, rhsTarget, guardTarget, nil
 	}
 
@@ -133,6 +143,44 @@ func resolveMetadataNameRef(r blueprint.Resource, what string, ref blueprint.Fro
 	s.rawExpr = fmt.Sprintf(`printf "%%s-%s" $xr`, ref.Resource)
 	rhs := fmt.Sprintf("{{ $xr }}-%s", ref.Resource)
 	return s, rhs, "", nil
+}
+
+// goMetadataNameFallbackExpr builds a single-expression Go-template fallback
+// matching the target resource's own metadata.name conditional: when the
+// target's optional param or un-defaulted env key is present it yields that
+// value, and otherwise falls back to "<xr>-<targetResource>".
+func goMetadataNameFallbackExpr(s structuredRHS, guardExpr, targetResource string) string {
+	var accessExpr string
+	if s.kind == rhsEnv {
+		accessExpr = fmt.Sprintf("index $env %q", s.param)
+	} else {
+		segs := s.paramSegs
+		if len(segs) == 0 && s.param != "" {
+			segs = strings.Split(s.param, ".")
+		}
+		if len(segs) <= 1 {
+			key := s.param
+			if len(segs) == 1 {
+				key = segs[0]
+			}
+			accessExpr = fmt.Sprintf("index $spec %q", key)
+		} else {
+			digArgs := make([]string, 0, len(segs)+1)
+			for _, seg := range segs[:len(segs)-1] {
+				digArgs = append(digArgs, fmt.Sprintf("%q", seg))
+			}
+			digArgs = append(digArgs, "dict", "$spec")
+			accessExpr = fmt.Sprintf("index (dig %s) %q", strings.Join(digArgs, " "), segs[len(segs)-1])
+		}
+	}
+	cond := strings.TrimSpace(guardExpr)
+	if cond == "" {
+		cond = strings.TrimSpace(s.guard)
+	}
+	if strings.Contains(cond, " ") && (!strings.HasPrefix(cond, "(") || !strings.HasSuffix(cond, ")")) {
+		cond = "(" + cond + ")"
+	}
+	return fmt.Sprintf("ternary (%s) (printf %q $xr) %s", accessExpr, "%s-"+targetResource, cond)
 }
 
 // resolveFieldRHS resolves a single blueprint field into its structured form and Go-template RHS/guard.

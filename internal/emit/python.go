@@ -312,9 +312,27 @@ func pythonLoopedRHS(rhs string) string {
 		inner := rhs[1 : len(rhs)-1]
 		return fmt.Sprintf(`f'%s-{_i}'`, inner)
 	}
+	if strings.Contains(rhs, " or ") || strings.Contains(rhs, `f"`) || strings.Contains(rhs, `f'`) {
+		if !strings.HasPrefix(rhs, "(") || !strings.HasSuffix(rhs, ")") {
+			rhs = "(" + rhs + ")"
+		}
+		return fmt.Sprintf(`%s + f"-{_i}"`, rhs)
+	}
 	// Expression: use single quotes inside the f-string interpolation
 	expr := strings.ReplaceAll(rhs, `"`, `'`)
 	return fmt.Sprintf(`f"{%s}-{_i}"`, expr)
+}
+
+func pythonMetaFallbackExpr(expr string, s structuredRHS) string {
+	valExpr := expr
+	if s.sourceType != "" && s.sourceType != "string" {
+		valExpr = fmt.Sprintf("_str(%s)", expr)
+	}
+	fbExpr := fmt.Sprintf("%s or f\"{xr_name}-%s\"", valExpr, s.metaFallback)
+	if s.isByte {
+		return fmt.Sprintf("_b64(%s)", fbExpr)
+	}
+	return fbExpr
 }
 
 func pythonStructuredRHS(s structuredRHS, fallbackRHS string) string {
@@ -346,6 +364,9 @@ func pythonStructuredRHS(s structuredRHS, fallbackRHS string) string {
 		} else {
 			expr = translateParamAccessToPython(s.param)
 		}
+		if s.metaFallback != "" {
+			return pythonMetaFallbackExpr(expr, s)
+		}
 		if s.isByte {
 			return fmt.Sprintf("_b64(%s)", expr)
 		}
@@ -373,6 +394,9 @@ func pythonStructuredRHS(s structuredRHS, fallbackRHS string) string {
 		if s.hasEnvDef {
 			defVal := pythonFormatLiteral(s.envDefault, s.sourceType)
 			expr = fmt.Sprintf("env.get(%q, %s)", s.param, defVal)
+		}
+		if s.metaFallback != "" {
+			return pythonMetaFallbackExpr(expr, s)
 		}
 		if s.isByte {
 			return fmt.Sprintf("_b64(%s)", expr)

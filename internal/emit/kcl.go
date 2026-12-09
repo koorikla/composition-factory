@@ -278,6 +278,9 @@ func writeKCLNodes(sb *strings.Builder, indent string, nodes []*nativeNode, inhe
 }
 
 func kclNestedParamGuard(s structuredRHS, fallbackRHS string) (bool, string) {
+	if s.metaFallback != "" {
+		return false, ""
+	}
 	if s.kind == rhsParam {
 		if len(s.paramSegs) > 1 {
 			return true, "_spec?." + strings.Join(s.paramSegs, "?.")
@@ -489,7 +492,26 @@ func kclLoopedRHS(rhs string) string {
 	if strings.HasPrefix(rhs, `'`) && strings.HasSuffix(rhs, `'`) && len(rhs) >= 2 {
 		return rhs[:len(rhs)-1] + `-${_i}'`
 	}
+	if strings.Contains(rhs, `"`) {
+		if !strings.HasPrefix(rhs, "(") || !strings.HasSuffix(rhs, ")") {
+			rhs = "(" + rhs + ")"
+		}
+		return fmt.Sprintf(`%s + "-${_i}"`, rhs)
+	}
 	return fmt.Sprintf(`"${%s}-${_i}"`, rhs)
+}
+
+func kclMetaFallbackExpr(expr string, s structuredRHS) string {
+	fallbackLit := fmt.Sprintf("\"${_xr}-%s\"", s.metaFallback)
+	if s.sourceType != "" && s.sourceType != "string" {
+		expr = fmt.Sprintf("str(%s) if %s else %s", expr, expr, fallbackLit)
+	} else {
+		expr = fmt.Sprintf("%s or %s", expr, fallbackLit)
+	}
+	if s.isByte {
+		return fmt.Sprintf("base64.encode(%s)", expr)
+	}
+	return expr
 }
 
 func kclStructuredRHS(s structuredRHS, fallbackRHS string) string {
@@ -513,6 +535,9 @@ func kclStructuredRHS(s structuredRHS, fallbackRHS string) string {
 			expr = "_spec?." + strings.Join(s.paramSegs, "?.")
 		} else {
 			expr = translateParamAccessToKCL(s.param)
+		}
+		if s.metaFallback != "" {
+			return kclMetaFallbackExpr(expr, s)
 		}
 		if s.isByte {
 			if s.sourceType != "" && s.sourceType != "string" {
@@ -547,6 +572,9 @@ func kclStructuredRHS(s structuredRHS, fallbackRHS string) string {
 		if s.hasEnvDef {
 			defVal := kclFormatLiteral(s.envDefault, s.sourceType)
 			expr = fmt.Sprintf("_env?.%s or %s", s.param, defVal)
+		}
+		if s.metaFallback != "" {
+			return kclMetaFallbackExpr(expr, s)
 		}
 		if s.isByte {
 			if s.sourceType != "" && s.sourceType != "string" {
