@@ -683,3 +683,163 @@ test_gh_repo_keeps_a_non_github_host() {
   seen="$(gh_repo_from "https://git.example.invalid:8443/acme/widget/")" || { fail "landing through a rewritten origin failed"; return 1; }
   assert_eq "git.example.invalid/acme/widget" "$seen" "GH_REPO for an https origin on another host"
 }
+
+test_watch_502_on_completed_green_run_still_lands() {
+  land_repo || return 1
+  shim gh <<EOF || return 1
+#!/bin/bash
+D="\$FAKE_GH_DIR"
+main_id="\$(cat "\$D/runs/$BASE_SHA" 2>/dev/null)"
+if [ "\${3:-}" != "\$main_id" ]; then
+  case "\$1 \${2:-}" in
+  "run watch")
+    echo "\$*" >> "\$D/calls.log"
+    echo "failed to get annotations: HTTP 502: 502 Bad Gateway" >&2
+    exit 1
+    ;;
+  "run view")
+    case "\$*" in *status,conclusion*)
+      echo "\$*" >> "\$D/calls.log"
+      echo '{"status":"completed","conclusion":"success"}'
+      exit 0
+      ;;
+    esac
+    ;;
+  esac
+fi
+exec "$TEST_DIR/fakebin/gh" "\$@"
+EOF
+  printf 'green\n' > "$FAKE_GH_DIR/ci-results"
+  local out rc
+  out="$("$LAND" 42 2>/dev/null)"; rc=$?
+  assert_eq 0 "$rc" "a watch 502 on a completed green run still lands" &&
+    assert_contains "$out" "LANDED $(origin_git rev-parse main) " "landing output" &&
+    assert_eq "$BASE_SHA" "$(origin_git rev-parse main~1)" "landing commit stays on main" &&
+    assert_eq no "$(has_branch CF-900-thing)" "topic branch is deleted" &&
+    assert_eq 0 "$(grep -c 'run rerun' "$FAKE_GH_DIR/calls.log")" "nothing is rerun"
+}
+
+test_watch_and_view_transient_502_recovers_and_lands() {
+  land_repo || return 1
+  shim gh <<EOF || return 1
+#!/bin/bash
+D="\$FAKE_GH_DIR"
+main_id="\$(cat "\$D/runs/$BASE_SHA" 2>/dev/null)"
+if [ "\${3:-}" != "\$main_id" ]; then
+  case "\$1 \${2:-}" in
+  "run watch")
+    echo "\$*" >> "\$D/calls.log"
+    echo "failed to get run: HTTP 502: 502 Bad Gateway" >&2
+    exit 1
+    ;;
+  "run view")
+    case "\$*" in *status,conclusion*)
+      echo "\$*" >> "\$D/calls.log"
+      n=\$(( \$(cat "\$D/view-502s" 2>/dev/null || echo 0) + 1 ))
+      echo \$n > "\$D/view-502s"
+      if [ "\$n" -le 2 ]; then
+        echo "HTTP 502: 502 Bad Gateway" >&2
+        exit 1
+      fi
+      echo '{"status":"completed","conclusion":"success"}'
+      exit 0
+      ;;
+    esac
+    ;;
+  esac
+fi
+exec "$TEST_DIR/fakebin/gh" "\$@"
+EOF
+  printf 'green\n' > "$FAKE_GH_DIR/ci-results"
+  local out rc
+  out="$("$LAND" 42 2>/dev/null)"; rc=$?
+  assert_eq 0 "$rc" "transient 502s on both watch and view recover and land" &&
+    assert_contains "$out" "LANDED $(origin_git rev-parse main) " "landing output" &&
+    assert_eq "$BASE_SHA" "$(origin_git rev-parse main~1)" "landing commit stays on main" &&
+    assert_eq 3 "$(cat "$FAKE_GH_DIR/view-502s")" "run view was retried past two 502s"
+}
+
+test_repeated_watch_502_while_in_progress_falls_back_to_view_poll() {
+  land_repo || return 1
+  shim gh <<EOF || return 1
+#!/bin/bash
+D="\$FAKE_GH_DIR"
+main_id="\$(cat "\$D/runs/$BASE_SHA" 2>/dev/null)"
+if [ "\${3:-}" != "\$main_id" ]; then
+  case "\$1 \${2:-}" in
+  "run watch")
+    echo "\$*" >> "\$D/calls.log"
+    echo "failed to get run: HTTP 502: 502 Bad Gateway" >&2
+    exit 1
+    ;;
+  "run view")
+    case "\$*" in *status,conclusion*)
+      echo "\$*" >> "\$D/calls.log"
+      n=\$(( \$(cat "\$D/view-polls" 2>/dev/null || echo 0) + 1 ))
+      echo \$n > "\$D/view-polls"
+      if [ "\$n" -le 6 ]; then
+        echo '{"status":"in_progress","conclusion":""}'
+      else
+        echo '{"status":"completed","conclusion":"success"}'
+      fi
+      exit 0
+      ;;
+    esac
+    ;;
+  esac
+fi
+exec "$TEST_DIR/fakebin/gh" "\$@"
+EOF
+  printf 'green\n' > "$FAKE_GH_DIR/ci-results"
+  local out rc
+  out="$("$LAND" 42 2>/dev/null)"; rc=$?
+  assert_eq 0 "$rc" "repeated watch 502s fall back to polling run view until green" &&
+    assert_contains "$out" "LANDED $(origin_git rev-parse main) " "landing output" &&
+    assert_eq "$BASE_SHA" "$(origin_git rev-parse main~1)" "landing commit stays on main" &&
+    assert_eq 5 "$(grep -c 'run watch' "$FAKE_GH_DIR/calls.log")" "run watch was capped at WATCH_TRIES" &&
+    assert_eq 7 "$(cat "$FAKE_GH_DIR/view-polls")" "run view polled past WATCH_TRIES until completion"
+}
+
+test_revert_watch_502_on_green_revert_reports_reverted() {
+  land_repo || return 1
+  shim gh <<EOF || return 1
+#!/bin/bash
+D="\$FAKE_GH_DIR"
+main_id="\$(cat "\$D/runs/$BASE_SHA" 2>/dev/null)"
+if [ "\${3:-}" != "\$main_id" ]; then
+  case "\$1 \${2:-}" in
+  "run watch")
+    echo "\$*" >> "\$D/calls.log"
+    n=\$(( \$(cat "\$D/watches" 2>/dev/null || echo 0) + 1 ))
+    echo \$n > "\$D/watches"
+    if [ "\$n" -eq 1 ]; then
+      echo "red" > "\$D/last-result-\$3"
+      exit 1
+    fi
+    echo "\$3" > "\$D/revert-run-id"
+    echo "failed to get annotations: HTTP 502: 502 Bad Gateway" >&2
+    exit 1
+    ;;
+  "run view")
+    case "\$*" in *status,conclusion*)
+      echo "\$*" >> "\$D/calls.log"
+      if [ "\$3" = "\$(cat "\$D/revert-run-id" 2>/dev/null)" ]; then
+        echo '{"status":"completed","conclusion":"success"}'
+      else
+        echo '{"status":"completed","conclusion":"failure"}'
+      fi
+      exit 0
+      ;;
+    esac
+    ;;
+  esac
+fi
+exec "$TEST_DIR/fakebin/gh" "\$@"
+EOF
+  : > "$FAKE_GH_DIR/ci-results"
+  local out rc
+  out="$("$LAND" 42 2>/dev/null)"; rc=$?
+  assert_eq 7 "$rc" "a 502 on the revert watch reports REVERTED, not REVERTED-RED" &&
+    assert_contains "$out" "REVERTED https://ci.example/runs/" "reverted output" &&
+    assert_eq "$(origin_git rev-parse "$BASE_SHA^{tree}")" "$(origin_git rev-parse 'main^{tree}')" "main's tree is restored"
+}

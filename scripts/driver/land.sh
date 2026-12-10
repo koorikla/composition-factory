@@ -100,6 +100,7 @@ MAX_POLLS=60     # `gh run list` polls for a pushed sha
 RERUN_POLLS=30   # `gh run view` polls for a rerun to start
 MAIN_POLLS=90    # `gh run view` polls for main's pending run
 WATCH_TRIES=5    # `gh run watch` calls per run while it still reads in progress
+VIEW_TRIES=5     # consecutive `gh run view` failures tolerated per check
 HISTORY=200      # first-parent commits of main searched for an earlier landing
 
 usage() {
@@ -383,36 +384,88 @@ timed_watch() {
   return "$rc"
 }
 
-# watch_run ID: 0 green; 1 red; 124 past CF_LAND_WATCH_TIMEOUT_SEC. A watch that
-# exits non-zero while the run still reads in progress (a dropped connection) is
-# repeated, up to WATCH_TRIES, within the same deadline.
-watch_run() {
-  local deadline=$((SECONDS + watch_timeout)) try=1 rc state status
+# read_run_state ID DEADLINE: reads "<status>\t<conclusion>" via run_state,
+# retrying up to VIEW_TRIES consecutive failures within DEADLINE.
+# Prints state on stdout. Returns 0 on read; 124 if DEADLINE passed; 1 on error.
+read_run_state() {
+  local tries=0 state
   while :; do
-    timed_watch "$1" "$deadline"
-    rc=$?
-    case "$rc" in 0 | 124) return "$rc" ;; esac
-    [ "$try" -lt "$WATCH_TRIES" ] || return 1
-    if ! state="$(run_state "$1")"; then
-      sleep "$poll"
-      state="$(run_state "$1")" || return 1
+    if state="$(run_state "$1")"; then
+      printf '%s\n' "$state"
+      return 0
     fi
+    tries=$((tries + 1))
+    [ "$tries" -lt "$VIEW_TRIES" ] || return 1
+    if [ "$SECONDS" -ge "$2" ]; then
+      return 124
+    fi
+    sleep "$poll"
+    if [ "$SECONDS" -ge "$2" ]; then
+      return 124
+    fi
+  done
+}
+
+# watch_run ID: 0 green; 1 red; 124 past CF_LAND_WATCH_TIMEOUT_SEC. A watch that
+# exits non-zero is checked via `gh run view`: completed runs with a passing
+# conclusion (success, neutral, skipped) are green, in-progress runs are watched
+# again up to WATCH_TRIES within the same deadline, and if watching fails that
+# many times while the run stays in progress it falls back to polling `gh run
+# view` until completion or the deadline.
+watch_run() {
+  local deadline=$((SECONDS + watch_timeout)) try=1 rc state status conclusion
+  while :; do
+    if [ "$try" -le "$WATCH_TRIES" ]; then
+      timed_watch "$1" "$deadline"
+      rc=$?
+      case "$rc" in 0 | 124) return "$rc" ;; esac
+    fi
+    state="$(read_run_state "$1" "$deadline")"
+    rc=$?
+    [ "$rc" -eq 0 ] || return "$rc"
     status="${state%%$'\t'*}"
-    if [ -z "$status" ] || [ "$status" = completed ]; then
+    conclusion="${state#*$'\t'}"
+    if [ -z "$status" ]; then
       return 1
     fi
-    say "gh run watch $1 ended while the run is $status; watching again"
+    if [ "$status" = completed ]; then
+      case "$conclusion" in
+        success | neutral | skipped)
+          say "gh run watch $1 did not finish cleanly, but gh run view reports completed ($conclusion); treating it as green"
+          return 0
+          ;;
+      esac
+      return 1
+    fi
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      return 124
+    fi
+    if [ "$try" -lt "$WATCH_TRIES" ]; then
+      say "gh run watch $1 ended while the run is $status; watching again"
+    elif [ "$try" -eq "$WATCH_TRIES" ]; then
+      say "gh run watch $1 ended $WATCH_TRIES times while the run is $status; polling status until completion"
+    fi
     try=$((try + 1))
     sleep "$poll"
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      return 124
+    fi
   done
 }
 
 # e2e_flake ID: the run's only non-passing job is e2e, and it failed. Sets
 # flake_attempt to the run's attempt number, when gh reports one.
 e2e_flake() {
-  local json
+  local json tries=0
   flake_attempt=""
-  json="$(gh run view "$1" --json attempt,jobs)" || return 1
+  while :; do
+    if json="$(gh run view "$1" --json attempt,jobs)"; then
+      break
+    fi
+    tries=$((tries + 1))
+    [ "$tries" -lt "$VIEW_TRIES" ] || return 1
+    sleep "$poll"
+  done
   flake_attempt="$(printf '%s\n' "$json" | jq -r 'if (.attempt | type) == "number" then .attempt else empty end')" ||
     flake_attempt=""
   printf '%s\n' "$json" | jq -e '
