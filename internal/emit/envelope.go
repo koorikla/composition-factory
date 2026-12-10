@@ -182,6 +182,44 @@ func planEnvelope(r blueprint.Resource, b *blueprint.Blueprint, nodes map[string
 			e.rhs = rhs
 			e.structured = structuredRHS{kind: rhsLiteral, value: f.Value, targetType: n.Type}
 		case f.From != "":
+			if path, ok := blueprint.CompositeMetadataRef(f.From); ok && path == "name" {
+				switch {
+				case n.Type == "array":
+					return nil, fmt.Errorf("resource %q: envelope %q is an array, and a from: wire cannot "+
+						"render a list in v1 — a scalar parameter renders one scalar, and array parameters "+
+						"are not supported. Use value: with comma-separated entries, or raw: for literal "+
+						"YAML", r.Name, p)
+				case branch:
+					return nil, fmt.Errorf("resource %q: envelope %q is an object; a from: wire renders one "+
+						"scalar and cannot fill it — wire its individual children (e.g. %s.<key>), or set "+
+						"the whole node with raw:", r.Name, p, p)
+				case n.Type == "map":
+					return nil, fmt.Errorf("resource %q: envelope %q is a map, and a from: wire cannot "+
+						"render one in v1. Set it with raw:", r.Name, p)
+				}
+				if !envelopeTypeCompatible(n.Type, "string") {
+					return nil, fmt.Errorf("resource %q: envelope %q has type %q in the CRD schema, but "+
+						"composite.metadata.name has type \"string\" — the wire would render a YAML scalar of the wrong type, "+
+						"which the API server rejects on apply", r.Name, p, n.Type)
+				}
+				isByte := n != nil && n.Format == "byte"
+				if isByte {
+					e.rhs = "{{ $xr | b64enc | quote }}"
+				} else {
+					e.rhs = "{{ $xr | quote }}"
+				}
+				e.optional = false
+				e.guard = ""
+				e.structured = structuredRHS{
+					kind:       rhsCompositeMetadata,
+					rawExpr:    "$xr",
+					targetType: n.Type,
+					sourceType: "string",
+					isByte:     isByte,
+				}
+				plan = append(plan, e)
+				continue
+			}
 			if envKey, ok := blueprint.EnvRef(f.From); ok {
 				envDecl, exists := b.Spec.Environment[envKey]
 				if !exists {

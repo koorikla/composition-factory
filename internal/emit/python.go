@@ -389,6 +389,11 @@ func pythonStructuredRHS(s structuredRHS, fallbackRHS string) string {
 			return fmt.Sprintf("_b64(%s)", expr)
 		}
 		return expr
+	case rhsCompositeMetadata:
+		if s.isByte {
+			return "_b64(xr_name)"
+		}
+		return "xr_name"
 	case rhsEnv:
 		expr := fmt.Sprintf("env.get(%q)", s.param)
 		if s.hasEnvDef {
@@ -444,6 +449,8 @@ func pythonRHS(rhs string, targetType string) string {
 			res = fmt.Sprintf("env.get(%q)", key)
 		} else if strings.HasPrefix(inner, "$observed.") || strings.Contains(inner, "$observed") {
 			res = translateObservedAccessToPython(inner)
+		} else if inner == "$xr" || inner == ".observed.composite.resource.metadata.name" || inner == "$.observed.composite.resource.metadata.name" {
+			res = "xr_name"
 		} else if strings.HasPrefix(inner, "\"") && strings.HasSuffix(inner, "\"") {
 			res = inner
 		}
