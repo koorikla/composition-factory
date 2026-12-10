@@ -40,6 +40,19 @@ function syncDraft(draft) {
   if (live) draft.text = live.value;
 }
 
+function paramFromSnippet(it) {
+  if (it.param) return it.param;
+  var m = /^\{\{\s*\$spec\.([\w.]+)\s*\}\}$/.exec(it.snippet)
+    || /^_spec\?\.([\w.]+(?:\?\.[\w.]+)*)$/.exec(it.snippet)
+    || /^spec\.get\("([\w.]+)"\)$/.exec(it.snippet);
+  if (m) return m[1].replace(/\?\./g, ".");
+  var gm = /^_get\(spec((?:,\s*"[\w.]+")+)\)$/.exec(it.snippet);
+  if (gm) {
+    return gm[1].match(/"([\w.]+)"/g).map(function (q) { return q.slice(1, -1); }).join(".");
+  }
+  return null;
+}
+
 /** The snippet catalogue as manifest wrappers: a parameter becomes
  *  {from: params.x}, a sibling's status output {from: resources.n.status.p},
  *  anything else (context, env, templates) a raw template string. */
@@ -48,10 +61,10 @@ function snippetOptionsHtml(res, params, otherResources, otherStatusMap) {
   return groups.map(function (g) {
     var isStatus = g.label === "Sibling Resource Status";
     return '<optgroup label="' + esc(g.label) + '">' + g.items.map(function (it) {
-      var param = /^\{\{\s*\$spec\.([\w.]+)\s*\}\}$/.exec(it.snippet);
-      var val = param ? "{from: params." + param[1] + "}"
+      var param = paramFromSnippet(it);
+      var val = param ? "{from: params." + param + "}"
         : isStatus ? "{from: resources." + it.label + "}"
-        : "{raw: '" + it.snippet + "'}";
+        : "{raw: '" + it.snippet.replace(/'/g, "''") + "'}";
       return '<option value="' + esc(val) + '">' + esc(it.label) + '</option>';
     }).join("") + '</optgroup>';
   }).join("");
