@@ -282,6 +282,12 @@ func typedScalar(v string, sn *schema.Node) *yaml.Node {
 			return n
 		}
 	case "number":
+		// Whole numbers resolve to !!int in YAML 1.2, so tagging them !!float
+		// would make yaml.v3 emit an explicit "!!float 20" tag.
+		if _, err := strconv.ParseInt(v, 10, 64); err == nil {
+			n.Tag = "!!int"
+			return n
+		}
 		if x, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(x) && !math.IsInf(x, 0) {
 			n.Tag = "!!float"
 			return n
