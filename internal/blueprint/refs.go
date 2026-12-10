@@ -33,22 +33,16 @@ import (
 //     conditions[0].type, and [0] is not an identifier — a status wire
 //     cannot cross an array in M-scope.
 type FromRef struct {
-	Param         string
-	Env           string
-	CompositePath string
-	Resource      string
-	StatusPath    []string
-	MetadataPath  string
+	Param        string
+	Env          string
+	Resource     string
+	StatusPath   []string
+	MetadataPath string
 }
 
 // IsMetadataName reports whether this ref points to another resource's metadata.name.
 func (r FromRef) IsMetadataName() bool {
 	return r.Resource != "" && r.MetadataPath == "name"
-}
-
-// IsCompositeMetadataName reports whether this ref points to the composite XR's metadata.name.
-func (r FromRef) IsCompositeMetadataName() bool {
-	return r.CompositePath == "name"
 }
 
 // statusSegmentRE is the Go text/template field-access grammar: after a dot,
@@ -72,12 +66,6 @@ func ParseFrom(s string) (FromRef, error) {
 			return FromRef{}, fmt.Errorf("from: %q is not a valid environment key name (must be camelCase, e.g. env.region)", s)
 		}
 		return FromRef{Env: envKey}, nil
-	}
-	if rest, ok := strings.CutPrefix(s, "composite."); ok {
-		if rest == "metadata.name" {
-			return FromRef{CompositePath: "name"}, nil
-		}
-		return FromRef{}, fmt.Errorf("from: %q is not a supported composite reference (only composite.metadata.name is supported)", s)
 	}
 	if rest, ok := strings.CutPrefix(s, "resources."); ok {
 		if name, ok := strings.CutSuffix(rest, ".metadata.name"); ok {
@@ -111,5 +99,5 @@ func ParseFrom(s string) (FromRef, error) {
 		return FromRef{Resource: name, StatusPath: segs}, nil
 	}
 	return FromRef{}, fmt.Errorf("from must start with params.<name>, "+
-		"params.<name>.<member>, env.<key>, composite.metadata.name, resources.<name>.status.<path> or resources.<name>.metadata.name (got %q)", s)
+		"params.<name>.<member>, env.<key>, resources.<name>.status.<path> or resources.<name>.metadata.name (got %q)", s)
 }

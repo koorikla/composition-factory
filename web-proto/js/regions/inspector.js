@@ -73,8 +73,6 @@ function formatWireBinding(fromExpr, targetRes, targetPath) {
       return "env." + parsed.key + " \u2192 " + targetRes + "." + targetPath;
     } else if (parsed.kind === "param") {
       return "$" + parsed.param + " \u2192 " + targetRes + "." + targetPath;
-    } else if (parsed.kind === "composite") {
-      return "$xr \u2192 " + targetRes + "." + targetPath;
     }
   }
   return fromExpr + " \u2192 " + targetRes + "." + targetPath;
@@ -155,9 +153,10 @@ function envelopeEntryOf(res, path) {
   return entryOf(res, path, true);
 }
 
-function docMode(entry) {
+function docMode(entry, isEnvelope) {
   if (!entry) return "v";
   if (entry.from) return "w";
+  if (isEnvelope && entry.raw === "{{ $xr }}") return "w";
   if (entry.raw) return "r";
   return "v";
 }
@@ -308,7 +307,7 @@ function wireSelectHtml(path, fieldType, params, otherResources, otherStatusMap,
     '<select class="tsel" ' + wireAttr + esc(path) + '"' + reqAttr + ' style="flex:1">' +
     '<option value="">wire to&#8230;</option>';
 
-  if (isEnv && compatible("string", fieldType)) {
+  if (isEnv) {
     h += '<optgroup label="Context">';
     h += '<option value="$xr"' + (currentFrom === "$xr" ? ' selected' : '') + '>XR name ($xr)</option>';
     h += '</optgroup>';
@@ -553,7 +552,7 @@ function fieldRow(res, f, params, otherResources, otherStatusMap, env) {
 
 function envelopeFieldRow(res, f, params, otherResources, otherStatusMap, env) {
   var entry = envelopeEntryOf(res, f.path);
-  var dm = docMode(entry);
+  var dm = docMode(entry, true);
   var mKey = "env:" + f.path;
   var m = uiMode[mKey] || dm;
 
@@ -564,7 +563,7 @@ function envelopeFieldRow(res, f, params, otherResources, otherStatusMap, env) {
   var isEnvWire = wired && entry.from && entry.from.indexOf("env.") === 0;
   var isAuto = !entry && (f.path === "providerConfigRef.name" || f.path === "providerConfigRef.kind");
   var isEffectiveReq = isFieldEffectivelyRequired(f, res, true) && !isAuto;
-  var isXr = entry && entry.from === "composite.metadata.name";
+  var isXr = entry && !entry.from && entry.raw === "{{ $xr }}";
 
   var envBadge = isEffectiveReq ? '<span class="rq">req</span>'
     : (isAuto ? '<span class="pill" style="font-size:9.5px;background:var(--wire-ref-soft);color:var(--wire-ref);padding:1px 4px;margin-left:2px" title="Filled automatically from providerName">auto</span>' : "");
@@ -576,7 +575,7 @@ function envelopeFieldRow(res, f, params, otherResources, otherStatusMap, env) {
       var wireCol = isStatusWire ? "var(--wire-status)" : (isEnvWire ? "var(--shared)" : "var(--wire-xrd)");
       var bgStyle = isStatusWire ? ' style="background:var(--wire-status-soft)"' : (isEnvWire ? ' style="background:var(--shared-soft)"' : "");
       var wireLabel = isXr ? "XR name ($xr)" : (entry.from || "");
-      var envFullBinding = formatWireBinding(entry.from, res.name, "envelope." + f.path);
+      var envFullBinding = isXr ? ("$xr \u2192 " + res.name + ".envelope." + f.path) : formatWireBinding(entry.from, res.name, "envelope." + f.path);
       h += '<div class="bound' + (isEnvWire ? ' shared' : '') + '"' + bgStyle + (envFullBinding ? ' title="' + esc(envFullBinding) + '" data-wire-binding="' + esc(envFullBinding) + '" tabindex="0" role="button"' : '') + '><span style="color:' + wireCol + '">&#8592;</span>' +
         '<span class="src' + (isEnvWire ? ' sh' : '') + '" style="color:' + wireCol + '"' + (envFullBinding ? ' title="' + esc(envFullBinding) + '"' : '') + '>' + esc(wireLabel) + "</span>" +
         '<span class="x" role="button" tabindex="0" data-env-unwire="' + esc(f.path) + '" title="Remove wire">&#215;</span>' +
@@ -619,9 +618,8 @@ function boundChipHtml(res, path, entry) {
   var col = isStatus ? "var(--wire-status)" : (isEnv ? "var(--shared)" : "var(--wire-xrd)");
   var bg = isStatus ? ' style="background:var(--wire-status-soft)"' : (isEnv ? ' style="background:var(--shared-soft)"' : "");
   var binding = formatWireBinding(entry.from, res.name, path);
-  var label = entry.from === "composite.metadata.name" ? "XR name ($xr)" : (entry.from || "");
   return '<div class="bound' + (isEnv ? ' shared' : '') + '"' + bg + (binding ? ' title="' + esc(binding) + '" data-wire-binding="' + esc(binding) + '" tabindex="0" role="button"' : '') + '><span style="color:' + col + '">&#8592;</span>' +
-    '<span class="src' + (isEnv ? ' sh' : '') + '" style="color:' + col + '"' + (binding ? ' title="' + esc(binding) + '"' : '') + '>' + esc(label) + "</span>" +
+    '<span class="src' + (isEnv ? ' sh' : '') + '" style="color:' + col + '"' + (binding ? ' title="' + esc(binding) + '"' : '') + '>' + esc(entry.from || "") + "</span>" +
     '<span class="x" role="button" tabindex="0" data-unwire="' + esc(path) + '" title="Remove wire">&#215;</span>' +
     (binding ? '<div class="bound-binding-detail" style="color:' + col + '">' + esc(binding) + '</div>' : '') +
     '</div>';

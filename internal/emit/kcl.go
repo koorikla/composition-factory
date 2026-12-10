@@ -567,11 +567,6 @@ func kclStructuredRHS(s structuredRHS, fallbackRHS string) string {
 			return fmt.Sprintf("base64.encode(%s)", expr)
 		}
 		return expr
-	case rhsCompositeMetadata:
-		if s.isByte {
-			return "base64.encode(_xr)"
-		}
-		return "_xr"
 	case rhsEnv:
 		expr := fmt.Sprintf("_env?.%s", s.param)
 		if s.hasEnvDef {
@@ -613,8 +608,6 @@ func kclRHS(rhs string, targetType string) string {
 			res = translateParamAccessToKCL(param)
 		} else if strings.HasPrefix(inner, "$observed.") {
 			res = translateObservedAccessToKCL(inner)
-		} else if inner == "$xr" || inner == ".observed.composite.resource.metadata.name" || inner == "$.observed.composite.resource.metadata.name" {
-			res = "_xr"
 		} else if strings.HasPrefix(inner, "\"") && strings.HasSuffix(inner, "\"") {
 			res = inner
 		}

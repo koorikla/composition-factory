@@ -8,7 +8,7 @@ test.describe('CF-144 — Wiring the connection-secret envelope to a new paramet
     await resetDoc(request);
   });
 
-  test('envelope wire menu offers XR name ($xr) option and selecting it writes from: composite.metadata.name and shows it bound', async ({ page, request }) => {
+  test('envelope wire menu offers XR name ($xr) option and selecting it writes raw: {{ $xr }} and shows it bound', async ({ page, request }) => {
     await page.goto('/');
 
     // Select work-queue resource card
@@ -33,14 +33,14 @@ test.describe('CF-144 — Wiring the connection-secret envelope to a new paramet
     // Select XR name ($xr) option
     await wireSelect.selectOption('$xr');
 
-    // Defect 1 check: Selecting XR name writes from: "composite.metadata.name" into the envelope entry (with no raw template)
+    // Defect 1 check: Selecting XR name writes raw: "{{ $xr }}" into the envelope entry (with value: "" and from: "")
     await expect.poll(async () => {
       const doc = await (await request.get(ENGINE + '/api/blueprint')).json();
       const res = doc.spec.resources.find(r => r.name === 'work-queue');
       return res && res.envelope && res.envelope['writeConnectionSecretToRef.name']
-        ? res.envelope['writeConnectionSecretToRef.name']
+        ? res.envelope['writeConnectionSecretToRef.name'].raw
         : null;
-    }).toEqual({ from: 'composite.metadata.name' });
+    }).toBe('{{ $xr }}');
 
     // Inspector shows it bound to the XR name
     await expect(row).toHaveClass(/wired/);
@@ -55,7 +55,7 @@ test.describe('CF-144 — Wiring the connection-secret envelope to a new paramet
     const compFile = genData.outputs.find(o => o.path.includes('compositions/'));
     expect(compFile).toBeDefined();
     expect(compFile.body).toContain('writeConnectionSecretToRef:');
-    expect(compFile.body).toContain('name: {{ $xr | quote }}');
+    expect(compFile.body).toContain('name: {{ $xr }}');
     expect(compFile.body).not.toContain('hasKey $spec "writeConnectionSecretToRef');
 
     // Unwiring clears the envelope entry

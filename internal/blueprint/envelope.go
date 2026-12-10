@@ -71,17 +71,6 @@ func validateResourceEnvelope(b *Blueprint, r Resource) error {
 		}
 
 		if f.From != "" {
-			if path, ok := CompositeMetadataRef(f.From); ok {
-				if path != "name" {
-					return fmt.Errorf("resource %q envelope %q: from %q is not a supported composite reference (only composite.metadata.name is supported)",
-						r.Name, p, f.From)
-				}
-				continue
-			}
-			if strings.HasPrefix(f.From, "composite.") {
-				return fmt.Errorf("resource %q envelope %q: from %q is not a supported composite reference (only composite.metadata.name is supported)",
-					r.Name, p, f.From)
-			}
 			if envKey, ok := EnvRef(f.From); ok {
 				if _, exists := b.Spec.Environment[envKey]; !exists {
 					return UnknownEnvKeyError(fmt.Sprintf("resource %q envelope %q", r.Name, p), envKey, b.Spec.Environment)
@@ -99,7 +88,7 @@ func validateResourceEnvelope(b *Blueprint, r Resource) error {
 				// admitting the grammar here would emit a guard that can never
 				// be true. Refused at the source until the planner learns the
 				// chain.
-				return fmt.Errorf("resource %q envelope %q: from must start with params., env., or composite.metadata.name (got %q) -- "+
+				return fmt.Errorf("resource %q envelope %q: from must start with params. or env. (got %q) -- "+
 					"cross-resource status wires are supported in fields:, not in envelope entries, in v1",
 					r.Name, p, f.From)
 			}

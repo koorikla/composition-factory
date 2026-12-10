@@ -12,13 +12,10 @@ import { isRawEnvRef, isWhenReferencingEnv } from "./utils.js";
 /**
  * Parse a from: expression into its wire descriptor.
  * @param {string} from
- * @returns {{kind: "param", param: string}|{kind: "env", key: string}|{kind: "composite", path: string}|{kind: "status", resource: string, statusPath: string}|null}
+ * @returns {{kind: "param", param: string}|{kind: "env", key: string}|{kind: "status", resource: string, statusPath: string}|null}
  */
 export function parseFrom(from) {
   if (typeof from !== "string") return null;
-  if (from === "composite.metadata.name") {
-    return { kind: "composite", path: "metadata.name" };
-  }
   if (from.indexOf("params.") === 0) {
     return { kind: "param", param: from.slice("params.".length) };
   }

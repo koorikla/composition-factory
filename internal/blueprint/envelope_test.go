@@ -234,31 +234,6 @@ func TestDeleteParameterRefusesWhenEnvelopeReferences(t *testing.T) {
 // A rejected edit must not mutate the receiver's envelope through an aliased
 // map — the deepCopy maintenance note's exact failure mode, exercised for
 // the new map-typed field.
-func TestValidateAcceptsEnvelopeCompositeMetadataName(t *testing.T) {
-	b := envelopeBlueprint(func(b *Blueprint) {
-		b.Spec.Resources[0].Envelope = map[string]Field{
-			"writeConnectionSecretToRef.name": {From: "composite.metadata.name"},
-		}
-	})
-	if err := b.Validate(); err != nil {
-		t.Fatalf("Validate: %v", err)
-	}
-}
-
-func TestValidateRejectsInvalidEnvelopeCompositeRef(t *testing.T) {
-	for _, from := range []string{"composite.metadata.namespace", "composite.spec.foo", "composite."} {
-		b := envelopeBlueprint(func(b *Blueprint) {
-			b.Spec.Resources[0].Envelope = map[string]Field{
-				"writeConnectionSecretToRef.name": {From: from},
-			}
-		})
-		err := b.Validate()
-		if err == nil || !strings.Contains(err.Error(), "composite.metadata.name") {
-			t.Fatalf("Validate(%q) = %v, want rejection naming composite.metadata.name", from, err)
-		}
-	}
-}
-
 func TestFailedRenameLeavesEnvelopeUntouched(t *testing.T) {
 	b := envelopeBlueprint(nil)
 	// providerName exists, so this rename collides and must fail.

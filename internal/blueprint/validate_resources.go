@@ -271,9 +271,6 @@ func (b *Blueprint) validateFields(r Resource) error {
 				}
 				continue
 			}
-			if ref.IsCompositeMetadataName() {
-				continue
-			}
 			decl, err := resolveParamRef(x, fmt.Sprintf("resource %q field %q", r.Name, p), ref.Param)
 			if err != nil {
 				return err

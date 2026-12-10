@@ -9,7 +9,7 @@
  * FieldMapping represents a field value assignment on a composed resource.
  * Exactly one form is set: value, from, raw, or template.
  * @typedef {Object} FieldMapping
- * @property {string} [from] Reference wire (e.g. "params.myParam", "resources.myRes.status.field", "env.myKey", "composite.metadata.name").
+ * @property {string} [from] Reference wire (e.g. "params.myParam", "resources.myRes.status.field", "env.myKey").
  * @property {string} [value] Static literal value.
  * @property {string} [raw] Raw YAML / Go template snippet escape hatch.
  * @property {string} [template] Named template reference from spec.templates.

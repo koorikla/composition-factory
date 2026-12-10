@@ -958,17 +958,6 @@ func EnvRef(ref string) (key string, ok bool) {
 	return strings.CutPrefix(ref, "env.")
 }
 
-// CompositeMetadataRef splits a composite.metadata.<path> reference into its
-// metadata path (e.g. "name"). ok is false when from does not carry the
-// composite.metadata. prefix or has an empty path.
-func CompositeMetadataRef(from string) (path string, ok bool) {
-	rest, found := strings.CutPrefix(from, "composite.metadata.")
-	if !found || rest == "" {
-		return "", false
-	}
-	return rest, true
-}
-
 // statusRefPrefix marks a Field.From cross-resource status reference.
 const statusRefPrefix = "resources."
 
