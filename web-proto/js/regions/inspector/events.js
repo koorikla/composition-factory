@@ -13,7 +13,7 @@ import {
 import {
   paramsOf, isParamLocked, cleanParamRefs, cleanMemberRefs, renameMemberRefs,
   cloneProps, memberParent, memberContainer, commitMembers, paramFrom, parseInputYAML,
-  serializeInputYAML, setPathVal, inferFnMeta
+  serializeInputYAML, setPathVal, inferFnMeta, parseWhen
 } from "./xrd.js";
 
 export async function commitValue(path, kind, text) {
@@ -749,6 +749,49 @@ function isOptParamWire(fromVal, params) {
   return !cur.required;
 }
 
+function syncWhenControls(rootEl, rn) {
+  if (!rootEl) return;
+  var doc = state.store && state.store.state && state.store.state.doc;
+  var res = doc && doc.spec && doc.spec.resources &&
+    doc.spec.resources.find(function (x) { return x.name === rn; });
+  var w = parseWhen(res && res.when);
+  var params = paramsOf(doc);
+  var env = (doc && doc.spec && doc.spec.environment) || {};
+  var selectedWhenVal = "";
+  if (w.param) {
+    var src = w.source || (env[w.param] && !params[w.param] ? "env" : "params");
+    selectedWhenVal = src + "." + w.param;
+  }
+  var escRn = CSS.escape(rn);
+  var pSel = rootEl.querySelector('[data-when-param="' + escRn + '"]');
+  if (pSel) pSel.value = selectedWhenVal;
+
+  var whenDecl = null;
+  if (w.param) {
+    whenDecl = (w.source === "env" || (!w.source && env[w.param])) ? env[w.param] : params[w.param];
+  }
+  var opEl = rootEl.querySelector('[data-when-op="' + escRn + '"]');
+  var valEl = rootEl.querySelector('[data-when-val="' + escRn + '"]');
+  if (whenDecl && whenDecl.type === "string") {
+    if (opEl) opEl.value = w.op === "!=" ? "!=" : "==";
+    if (valEl) {
+      var vals = whenDecl.enum || [];
+      valEl.value = vals.length
+        ? ((w.val !== undefined && vals.indexOf(w.val) !== -1) ? w.val : vals[0])
+        : (w.val || "");
+    }
+  }
+}
+
+function syncForEachControl(rootEl, rn) {
+  if (!rootEl) return;
+  var doc = state.store && state.store.state && state.store.state.doc;
+  var res = doc && doc.spec && doc.spec.resources &&
+    doc.spec.resources.find(function (x) { return x.name === rn; });
+  var feSel = rootEl.querySelector('select[data-foreach="' + CSS.escape(rn) + '"]');
+  if (feSel) feSel.value = (res && res.forEach) || "";
+}
+
 function whenFromControls(rootEl, rn) {
   var pSel = rootEl.querySelector('[data-when-param="' + CSS.escape(rn) + '"]');
   var p = pSel && pSel.value;
@@ -854,28 +897,44 @@ export function onBoxChange(e) {
     var wrn = t.getAttribute("data-when-param") ||
       t.getAttribute("data-when-op") || t.getAttribute("data-when-val");
     var expr = whenFromControls(box, wrn);
-    state.store.replaceDoc(function (d) {
-      var r = d.spec.resources.find(function (x) { return x.name === wrn; });
-      if (!r) return;
-      if (expr) {
-        r.when = expr;
-      } else {
-        var isExplicitAlways = t.matches("[data-when-param]") && !t.value;
-        var isEnvActive = r.when && /^(?:env|\$env)\./.test(r.when.trim());
-        if (isExplicitAlways || !isEnvActive) {
-          delete r.when;
+    var isExplicitAlways = t.matches("[data-when-param]") && !t.value;
+    state.op(function () {
+      return Promise.resolve(state.store.replaceDoc(function (d) {
+        var r = d.spec.resources.find(function (x) { return x.name === wrn; });
+        if (!r) return;
+        if (expr) {
+          r.when = expr;
+        } else {
+          var isEnvActive = r.when && /^(?:env|\$env)\./.test(r.when.trim());
+          if (isExplicitAlways || !isEnvActive) {
+            delete r.when;
+          }
         }
-      }
+      })).then(function (saved) {
+        if (saved === null) syncWhenControls(box, wrn);
+        return saved;
+      }, function (err) {
+        syncWhenControls(box, wrn);
+        throw err;
+      });
     });
     return;
   }
   if (t.matches("select[data-foreach]")) {
     var rn = t.getAttribute("data-foreach");
     var val = t.value;
-    state.store.replaceDoc(function (d) {
-      var r = d.spec.resources.find(function (x) { return x.name === rn; });
-      if (!r) return;
-      if (val) r.forEach = val; else delete r.forEach;
+    state.op(function () {
+      return Promise.resolve(state.store.replaceDoc(function (d) {
+        var r = d.spec.resources.find(function (x) { return x.name === rn; });
+        if (!r) return;
+        if (val) r.forEach = val; else delete r.forEach;
+      })).then(function (saved) {
+        if (saved === null) syncForEachControl(box, rn);
+        return saved;
+      }, function (err) {
+        syncForEachControl(box, rn);
+        throw err;
+      });
     });
     return;
   }
