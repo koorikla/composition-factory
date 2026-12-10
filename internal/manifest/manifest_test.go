@@ -272,6 +272,61 @@ func TestRenderTypedScalarsAndLookalikeStrings(t *testing.T) {
 	}
 }
 
+func TestRenderNumberTypedFieldOmitsFloatTagOnWholeNumbers(t *testing.T) {
+	nodes := []*schema.Node{
+		{Name: "allocatedStorage", Type: "number"},
+		{Name: "port", Type: "number"},
+		{Name: "backupRetentionPeriod", Type: "number"},
+		{Name: "weight", Type: "number"},
+		{Name: "wholeDecimal", Type: "number"},
+		{Name: "scientific", Type: "number"},
+		{Name: "delta", Type: "number"},
+		{Name: "zero", Type: "number"},
+		{Name: "signedPlus", Type: "number"},
+		{Name: "negZero", Type: "number"},
+		{Name: "trailingDot", Type: "number"},
+		{Name: "leadingDot", Type: "number"},
+		{Name: "uint64Max", Type: "number"},
+	}
+	out := roundTrip(t, nodes, map[string]blueprint.Field{
+		"allocatedStorage":      {Value: "20"},
+		"port":                  {Value: "5432"},
+		"backupRetentionPeriod": {Value: "7"},
+		"weight":                {Value: "20.5"},
+		"wholeDecimal":          {Value: "20.0"},
+		"scientific":            {Value: "1e5"},
+		"delta":                 {Value: "-3"},
+		"zero":                  {Value: "0"},
+		"signedPlus":            {Value: "+20"},
+		"negZero":               {Value: "-0"},
+		"trailingDot":           {Value: "20."},
+		"leadingDot":            {Value: ".5"},
+		"uint64Max":             {Value: "18446744073709551615"},
+	})
+	if strings.Contains(out, "!!float") {
+		t.Fatalf("rendered manifest must not contain explicit !!float tag:\n%s", out)
+	}
+	for _, want := range []string{
+		"allocatedStorage: 20\n",
+		"backupRetentionPeriod: 7\n",
+		"delta: -3\n",
+		"leadingDot: .5\n",
+		"negZero: -0\n",
+		"port: 5432\n",
+		"scientific: 1e5\n",
+		"signedPlus: +20\n",
+		"trailingDot: 20.\n",
+		"uint64Max: 18446744073709551615\n",
+		"weight: 20.5\n",
+		"wholeDecimal: 20.0\n",
+		"zero: 0\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("rendered manifest lacks %q:\n%s", want, out)
+		}
+	}
+}
+
 func TestRenderRefusesAWholeValueBesideItsMembers(t *testing.T) {
 	_, err := Render(deploymentNodes(t), map[string]blueprint.Field{
 		"spec.selector":                  {Raw: "{matchLabels: {app: web}}"},
