@@ -7,65 +7,8 @@ import { esc } from "../../dom.js";
 import { state } from "./state.js";
 import { commitValue, commitEnvelopeValue } from "./events.js";
 
-function activeEngine(doc) {
-  return (doc && doc.spec && doc.spec.emit && doc.spec.emit.engine) || "go-templating";
-}
-
-var ENGINE_SYNTAX = {
-  "go-templating": {
-    placeholder: "{{ }}",
-    xr: "{{ $xr }}",
-    xrNamespace: "{{ $xrMeta.namespace }}",
-    loopIndex: "{{ $i }}",
-    loopName: { label: 'printf "%s-%d" $xr $i', snippet: '{{ printf "%s-%d" $xr $i }}' },
-    param: function (pn) { return "{{ $spec." + pn + " }}"; },
-    paramMember: function (pn, mn) { return "{{ $spec." + pn + "." + mn + " }}"; },
-    paramDefault: function (pn, defVal) { return '{{ default "' + defVal + '" $spec.' + pn + " }}"; },
-    paramObject: function (pn) { return { label: "$spec." + pn + " (toYaml)", snippet: "{{ toYaml $spec." + pn + " | nindent 6 }}" }; },
-    status: function (resName, sfPath) { return '{{ (index $.observed.resources "' + resName + '").resource.status.' + sfPath + " }}"; },
-    env: function (key) { return "{{ $env." + key + " }}"; },
-    supportsTemplates: true
-  },
-  kcl: {
-    placeholder: "_spec?.field",
-    xr: "_xr",
-    xrNamespace: "_xrMeta?.namespace",
-    loopIndex: "_i",
-    loopName: { label: '"${_xr}-${_i}"', snippet: '"${_xr}-${_i}"' },
-    param: function (pn) { return "_spec?." + pn; },
-    paramMember: function (pn, mn) { return "_spec?." + pn + "?." + mn; },
-    paramDefault: function (pn, defVal) { return "_spec?." + pn + " or " + JSON.stringify(String(defVal)); },
-    paramObject: function (pn) { return { label: "$spec." + pn, snippet: "_spec?." + pn, param: pn }; },
-    status: function (resName, sfPath) { return "ocds?[" + JSON.stringify(resName) + "]?.Resource?.status?." + sfPath.split(".").join("?."); },
-    env: null,
-    supportsTemplates: false
-  },
-  python: {
-    placeholder: 'spec.get("field")',
-    xr: "xr_name",
-    xrNamespace: 'xr_meta.get("namespace")',
-    loopIndex: "_i",
-    loopName: { label: 'f"{xr_name}-{_i}"', snippet: 'f"{xr_name}-{_i}"' },
-    param: function (pn) { return "spec.get(" + JSON.stringify(pn) + ")"; },
-    paramMember: function (pn, mn) { return "_get(spec, " + JSON.stringify(pn) + ", " + JSON.stringify(mn) + ")"; },
-    paramDefault: function (pn, defVal) { return "spec.get(" + JSON.stringify(pn) + ", " + JSON.stringify(String(defVal)) + ")"; },
-    paramObject: function (pn) { return { label: "$spec." + pn, snippet: "spec.get(" + JSON.stringify(pn) + ")", param: pn }; },
-    status: function (resName, sfPath) {
-      var segs = sfPath.split(".").filter(Boolean).map(function (seg) { return JSON.stringify(seg); });
-      return "_get(ocds, " + JSON.stringify(resName) + ', "resource", "status"' + (segs.length ? ", " + segs.join(", ") : "") + ")";
-    },
-    env: function (key) { return "env.get(" + JSON.stringify(key) + ")"; },
-    supportsTemplates: false
-  }
-};
-
-function engineSyntax(doc) {
-  return ENGINE_SYNTAX[activeEngine(doc)] || ENGINE_SYNTAX["go-templating"];
-}
-
 export function buildSnippets(res, fieldPath, params, otherResources, otherStatusMap, doc) {
   doc = doc || (state.store && state.store.state && state.store.state.doc);
-  var syn = engineSyntax(doc);
   var groups = [];
 
   // 1. XRD Parameters
@@ -73,15 +16,15 @@ export function buildSnippets(res, fieldPath, params, otherResources, otherStatu
   Object.keys(params || {}).sort().forEach(function (pn) {
     var p = params[pn] || {};
     if (p.type === "object") {
-      paramItems.push(syn.paramObject(pn));
+      paramItems.push({ label: "$spec." + pn + " (toYaml)", snippet: "{{ toYaml $spec." + pn + " | nindent 6 }}" });
       if (p.properties) {
         Object.keys(p.properties).sort().forEach(function (mn) {
-          paramItems.push({ label: "$spec." + pn + "." + mn, snippet: syn.paramMember(pn, mn), param: pn + "." + mn });
+          paramItems.push({ label: "$spec." + pn + "." + mn, snippet: "{{ $spec." + pn + "." + mn + " }}" });
         });
       }
     } else {
-      paramItems.push({ label: "$spec." + pn, snippet: syn.param(pn), param: pn });
-      paramItems.push({ label: "default($spec." + pn + ")", snippet: syn.paramDefault(pn, p.default || "value") });
+      paramItems.push({ label: "$spec." + pn, snippet: "{{ $spec." + pn + " }}" });
+      paramItems.push({ label: "default($spec." + pn + ")", snippet: '{{ default "' + (p.default || "value") + '" $spec.' + pn + " }}" });
     }
   });
   if (paramItems.length > 0) {
@@ -90,12 +33,12 @@ export function buildSnippets(res, fieldPath, params, otherResources, otherStatu
 
   // 2. Composite ($xr) & Loop ($i) Context
   var ctxItems = [
-    { label: "$xr (Composite Name)", snippet: syn.xr },
-    { label: "$xrMeta.namespace", snippet: syn.xrNamespace }
+    { label: "$xr (Composite Name)", snippet: "{{ $xr }}" },
+    { label: "$xrMeta.namespace", snippet: "{{ $xrMeta.namespace }}" }
   ];
   if (res && res.forEach) {
-    ctxItems.push({ label: "$i (Loop Index)", snippet: syn.loopIndex });
-    ctxItems.push(syn.loopName);
+    ctxItems.push({ label: "$i (Loop Index)", snippet: "{{ $i }}" });
+    ctxItems.push({ label: 'printf "%s-%d" $xr $i', snippet: '{{ printf "%s-%d" $xr $i }}' });
   }
   groups.push({ label: "Context & Loops", items: ctxItems });
 
@@ -111,7 +54,7 @@ export function buildSnippets(res, fieldPath, params, otherResources, otherStatu
       sfs.forEach(function (sf) {
         statusItems.push({
           label: or.name + ".status." + sf.path,
-          snippet: syn.status(or.name, sf.path)
+          snippet: '{{ (index $.observed.resources "' + or.name + '").resource.status.' + sf.path + " }}"
         });
       });
     });
@@ -121,25 +64,21 @@ export function buildSnippets(res, fieldPath, params, otherResources, otherStatu
   }
 
   // 4. Environment
-  if (syn.env) {
-    groups.push({
-      label: "Environment ($env)",
-      items: ["env", "region", "account"].map(function (k) {
-        return { label: "$env." + k, snippet: syn.env(k) };
-      })
-    });
-  }
+  var envItems = [
+    { label: "$env.env", snippet: "{{ $env.env }}" },
+    { label: "$env.region", snippet: "{{ $env.region }}" },
+    { label: "$env.account", snippet: "{{ $env.account }}" }
+  ];
+  groups.push({ label: "Environment ($env)", items: envItems });
 
   // 5. Templates
-  if (syn.supportsTemplates) {
-    var tmpls = (doc && doc.spec && doc.spec.templates) || {};
-    var tmplNames = Object.keys(tmpls).sort();
-    if (tmplNames.length > 0) {
-      var tmplItems = tmplNames.map(function (tn) {
-        return { label: 'include "' + tn + '"', snippet: '{{ include "' + tn + '" . }}' };
-      });
-      groups.push({ label: "Templates", items: tmplItems });
-    }
+  var tmpls = (doc && doc.spec && doc.spec.templates) || {};
+  var tmplNames = Object.keys(tmpls).sort();
+  if (tmplNames.length > 0) {
+    var tmplItems = tmplNames.map(function (tn) {
+      return { label: 'include "' + tn + '"', snippet: '{{ include "' + tn + '" . }}' };
+    });
+    groups.push({ label: "Templates", items: tmplItems });
   }
 
   return groups;
@@ -147,14 +86,13 @@ export function buildSnippets(res, fieldPath, params, otherResources, otherStatu
 
 export function rawEditorHtml(path, val, isEnv, res, params, otherResources, otherStatusMap) {
   var doc = state.store && state.store.state && state.store.state.doc;
-  var syn = engineSyntax(doc);
   var groups = buildSnippets(res, path, params, otherResources, otherStatusMap, doc);
   var rawAttr = isEnv ? 'data-env-raw="' : 'data-raw="';
   var snippetAttr = isEnv ? 'data-env-insert-snippet="' : 'data-insert-snippet="';
   var previewFor = isEnv ? ("env:" + path) : path;
 
   var h = '<div class="raw-editor-wrap">' +
-    '<textarea class="val raw" ' + rawAttr + esc(path) + '" rows="2" placeholder="' + esc(syn.placeholder) + '">' + esc(val || "") + '</textarea>' +
+    '<textarea class="val raw" ' + rawAttr + esc(path) + '" rows="2" placeholder="{{ }}">' + esc(val || "") + '</textarea>' +
     '<div class="snippets-bar">' +
     '<span class="snippets-lbl">Snippets:</span>' +
     '<select class="tsel snippet-select" ' + snippetAttr + esc(path) + '" aria-label="Insert snippet">' +
@@ -170,13 +108,14 @@ export function rawEditorHtml(path, val, isEnv, res, params, otherResources, oth
 
   h += '</select>';
 
-  var quickList = [{ label: "$xr", snippet: syn.xr }];
+  var quickList = [];
+  quickList.push({ label: "$xr", snippet: "{{ $xr }}" });
   if (res && res.forEach) {
-    quickList.push({ label: "$i", snippet: syn.loopIndex });
+    quickList.push({ label: "$i", snippet: "{{ $i }}" });
   }
   var pnames = Object.keys(params || {});
   if (pnames.length > 0) {
-    quickList.push({ label: "$" + pnames[0], snippet: syn.param(pnames[0]) });
+    quickList.push({ label: "$" + pnames[0], snippet: "{{ $spec." + pnames[0] + " }}" });
   }
   quickList.forEach(function (qc) {
     var chipAttr = isEnv ? 'data-env-quick-snippet="' : 'data-quick-snippet="';
@@ -210,22 +149,15 @@ export function triggerExpressionPreview(textarea, isEnv, path) {
   var previewEl = scope.querySelector('.expr-preview[data-preview-for="' + CSS.escape(previewKey) + '"]');
   if (!previewEl) return;
 
-  var doc = state.store && state.store.state && state.store.state.doc;
-  var engine = activeEngine(doc);
-
-  // One debounce per editor, not per path: after a commit re-render both
-  // copies trigger, and a shared key would let the second cancel the first.
-  var timerKey = previewKey + "|" + (scope.classList && scope.classList.contains("essentials") ? "ess" : "fld");
-  if (!val || engine !== "go-templating") {
-    if (previewTimers[timerKey]) {
-      clearTimeout(previewTimers[timerKey]);
-      delete previewTimers[timerKey];
-    }
+  if (!val) {
     previewEl.style.display = "none";
     previewEl.className = "expr-preview";
     return;
   }
 
+  // One debounce per editor, not per path: after a commit re-render both
+  // copies trigger, and a shared key would let the second cancel the first.
+  var timerKey = previewKey + "|" + (scope.classList && scope.classList.contains("essentials") ? "ess" : "fld");
   if (previewTimers[timerKey]) {
     clearTimeout(previewTimers[timerKey]);
   }
