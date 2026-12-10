@@ -19,6 +19,7 @@ test.beforeEach(async ({ request }) => {
 
 test('for Namespaced XRD, namespaced .m. group and kinds are clearly labeled and ranked above cluster-scoped', async ({ page }) => {
   await page.goto('/');
+  await page.waitForFunction(() => Boolean(window.store && window.store.state && window.store.state.doc));
   await page.click('#rtabs button[data-r="kinds"]');
 
   // Search for 'queue' to see both namespaced (.m.) and cluster-scoped groups
@@ -65,6 +66,7 @@ test('for Namespaced XRD, namespaced .m. group and kinds are clearly labeled and
 
 test('for Cluster-scoped XRD, cluster-scoped group is designated as matching XRD and ranked above namespaced', async ({ page }) => {
   await page.goto('/');
+  await page.waitForFunction(() => Boolean(window.store && window.store.state && window.store.state.doc));
 
   // Set XRD scope to Cluster in client-side state and re-render
   await page.evaluate(() => {
@@ -98,5 +100,7 @@ test('for Cluster-scoped XRD, cluster-scoped group is designated as matching XRD
   const groupTexts = await allGroups.allTextContents();
   const nsIndex = groupTexts.findIndex(t => t.includes('sqs.aws.m.upbound.io'));
   const clusterIndex = groupTexts.findIndex(t => t.includes('sqs.aws.upbound.io') && !t.includes('.m.'));
+  expect(clusterIndex).toBeGreaterThanOrEqual(0);
+  expect(nsIndex).toBeGreaterThanOrEqual(0);
   expect(clusterIndex).toBeLessThan(nsIndex);
 });
