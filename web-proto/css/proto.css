@@ -1019,3 +1019,9 @@ svg.wires path:focus-visible{outline:none;stroke-width:4px !important;filter:dro
 .search-hit code{font-family:var(--mono);font-size:11px;min-width:0;overflow-wrap:anywhere}
 .search-hit .t{font-family:var(--mono);font-size:9.5px;color:var(--faint);flex-shrink:0}
 .search-hit .fld-d{margin:0}
+
+/* ---- guide tab starter blueprints (CF-537) ---- */
+.guide-ex-list{margin-top:6px;display:flex;flex-direction:column;gap:5px}
+.btn.guide-ex-btn{justify-content:flex-start;align-items:flex-start;gap:6px;width:100%;height:auto;min-height:24px;padding:4px 7px;white-space:normal;text-align:left;line-height:1.35}
+.guide-ex-icon{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;min-width:28px;height:15px;padding:0 4px;margin-top:1px;border-radius:3px;font-family:var(--cond);font-size:8.5px;font-weight:700;letter-spacing:.04em;color:#fff;white-space:nowrap}
+.guide-ex-name{min-width:0;flex:1;overflow-wrap:anywhere}

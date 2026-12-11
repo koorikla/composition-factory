@@ -79,6 +79,10 @@ let providerKinds = null;    // kinds of the expanded provider, null = loading
 let clusterInfo = null;      // live cluster connection status
 let clusterLoading = false;
 let clusterErr = null;
+let guideExamples = null;    // /api/examples starter blueprints, null = not loaded
+let guideExamplesErr = null;
+let guideExamplesLoading = false;
+let guideExamplesSeq = 0;
 
 function cleanProviderErr(err) {
   const m = (err && err.message) || String(err || "");
@@ -162,6 +166,11 @@ export function switchTab(r) {
       loadKinds();
     }
   }
+  if (rail === "guide") {
+    if (guideExamples === null || guideExamplesErr) {
+      loadGuideExamples();
+    }
+  }
   drawRail();
 }
 
@@ -202,6 +211,30 @@ function loadCluster() {
   }).catch(function (e) {
     clusterInfo = { connected: false, error: e && e.message || String(e) };
     if (rail === "src") drawRail();
+  });
+}
+
+function loadGuideExamples() {
+  if (!api || typeof api.getExamples !== "function") return;
+  if (guideExamplesLoading) return;
+  guideExamplesLoading = true;
+  const seq = ++guideExamplesSeq;
+  api.getExamples().then(function (data) {
+    if (seq !== guideExamplesSeq) return;
+    guideExamplesLoading = false;
+    const next = (data && data.examples) || [];
+    const changed = guideExamplesErr !== null || JSON.stringify(guideExamples) !== JSON.stringify(next);
+    guideExamples = next;
+    guideExamplesErr = null;
+    if (rail === "guide" && changed) drawRail();
+  }).catch(function (err) {
+    if (seq !== guideExamplesSeq) return;
+    guideExamplesLoading = false;
+    const nextErr = (err && err.message) || String(err || "Failed to load starter blueprints.");
+    const changed = guideExamples === null || guideExamplesErr !== nextErr;
+    guideExamplesErr = nextErr;
+    if (guideExamples === null) guideExamples = [];
+    if (rail === "guide" && changed) drawRail();
   });
 }
 
@@ -908,17 +941,28 @@ function drawGuide() {
   }
   function kbd(k) { return '<b style="font-family:var(--mono);font-size:10px">' + k + "</b>"; }
   const mod = /Mac/.test(navigator.platform) ? "\u2318" : "Ctrl";
+  let examplesHtml;
+  if (guideExamples === null) {
+    examplesHtml = '<div class="dg" style="margin-top:6px;color:var(--faint)">Loading starter blueprints\u2026</div>';
+  } else if (guideExamplesErr && guideExamples.length === 0) {
+    examplesHtml = '<div class="warnbar" role="alert" style="margin-top:6px">' + esc(guideExamplesErr) + "</div>";
+  } else if (guideExamples.length === 0) {
+    examplesHtml = '<div class="dg" style="margin-top:6px;color:var(--faint)">No starter blueprints available.</div>';
+  } else {
+    examplesHtml = '<div class="guide-ex-list">' +
+      guideExamples.map(function (ex) {
+        const ic = ex.icon || { label: "EX", color: "var(--wire-xrd)" };
+        const title = ex.description ? (' title="' + esc(ex.description) + '"') : "";
+        return '<button class="btn sm guide-ex-btn" data-guide-example="' + esc(ex.id) + '"' + title + '>' +
+          '<span class="guide-ex-icon" style="background:' + esc(ic.color || "var(--wire-xrd)") + '">' + esc(ic.label || "EX") + "</span>" +
+          '<span class="guide-ex-name">' + esc(ex.name || ex.id) + "</span>" +
+          "</button>";
+      }).join("") +
+      "</div>";
+  }
   return sec("Starter Blueprints",
       "Explore canonical compositions (click to load):" +
-      '<div style="margin-top:6px;display:flex;flex-direction:column;gap:5px">' +
-        '<button class="btn sm" data-guide-example="irsa" style="justify-content:flex-start">⚡ AWS IRSA (Role + ServiceAccount)</button>' +
-        '<button class="btn sm" data-guide-example="rds-postgres" style="justify-content:flex-start">🗄️ AWS RDS PostgreSQL</button>' +
-        '<button class="btn sm" data-guide-example="k8s-app" style="justify-content:flex-start">📦 Full-Stack Microservice (App + SQS + IRSA + RDS)</button>' +
-        '<button class="btn sm" data-guide-example="k8s-workload" style="justify-content:flex-start">🌐 Cloud-Agnostic Web Workload</button>' +
-        '<button class="btn sm" data-guide-example="k8s-cronjob" style="justify-content:flex-start">⏱️ Cloud-Agnostic Scheduled CronJob</button>' +
-        '<button class="btn sm" data-guide-example="s3-bucket" style="justify-content:flex-start">🪣 AWS S3 Secure Storage Bucket</button>' +
-        '<button class="btn sm" data-guide-example="sqs-queue" style="justify-content:flex-start">📬 AWS SQS Queue with DLQ</button>' +
-      '</div>') +
+      examplesHtml) +
     sec("The loop",
       "1. <b>Discover &amp; Add Sources:</b> Add provider packages in SOURCES or scan live cluster CRDs.<br>" +
       "2. <b>Compose Kinds:</b> Drag a kind from KINDS onto the canvas \u2014 every field validates against real provider schemas.<br>" +
@@ -1682,4 +1726,5 @@ export function init(rootEl, deps) {
   drawRail();   // paints "Loading kinds…" immediately
   loadKinds();
   loadProviders();
+  loadGuideExamples();
 }
