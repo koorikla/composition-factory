@@ -124,21 +124,47 @@ export function computeDependencyLayout(d, options = {}) {
   }
   let x = sourceRight + GX; // layer 1 starts right of the placed source cards
 
+  const userOwnedRects = [];
+  if (onlyUnplaced) {
+    (d.spec.resources || []).forEach(function (r) {
+      const pos = getPos(r.name);
+      if (pos && typeof pos.x === "number" && typeof pos.y === "number" && !autoPlaced.has(r.name)) {
+        userOwnedRects.push({
+          left: pos.x,
+          right: pos.x + width(r.name),
+          top: pos.y,
+          bottom: pos.y + height(r.name),
+        });
+      }
+    });
+    userOwnedRects.sort(function (a, b) { return a.top - b.top; });
+  }
+
   Object.keys(byLayer).map(Number).sort(function (a, b) { return a - b; }).forEach(function (L) {
     let y = Y0;
     let maxW = 0;
     byLayer[L].forEach(function (id) {
       if (onlyUnplaced && getPos(id) && !autoPlaced.has(id)) {
-        // user-owned card: leave it where the user put it, but RESERVE its
-        // slot in this column so auto-placed siblings never stack into it
-        y += height(id) + GY;
+        // user-owned card: leave it where the user put it; auto-placed cards
+        // avoid its bounding box via userOwnedRects
         maxW = Math.max(maxW, width(id));
         return;
       }
+      const w = width(id);
+      const h = height(id);
+      if (onlyUnplaced && userOwnedRects.length > 0) {
+        const right = x + w;
+        for (let i = 0; i < userOwnedRects.length; i++) {
+          const u = userOwnedRects[i];
+          if (x >= u.right || u.left >= right) continue;
+          if (y + h + GY <= u.top) break;
+          if (y < u.bottom + GY) y = u.bottom + GY;
+        }
+      }
       autoPlaced.add(id);
       setPosition(id, { x: x, y: y });
-      y += height(id) + GY;
-      maxW = Math.max(maxW, width(id));
+      y += h + GY;
+      maxW = Math.max(maxW, w);
     });
     x += maxW + GX;
   });
