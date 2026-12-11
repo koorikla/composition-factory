@@ -456,6 +456,10 @@ func hasUnconditionalOtherArrayElement(b *blueprint.Blueprint, anc string, field
 }
 
 func isFieldUnconditional(b *blueprint.Blueprint, f blueprint.Field) bool {
+	return isFieldUnconditionalVisited(b, f, nil)
+}
+
+func isFieldUnconditionalVisited(b *blueprint.Blueprint, f blueprint.Field, visited map[string]bool) bool {
 	if f.Value != "" || f.Raw != "" || f.Template != "" {
 		return true
 	}
@@ -471,19 +475,61 @@ func isFieldUnconditional(b *blueprint.Blueprint, f blueprint.Field) bool {
 		return true
 	}
 	if ref.Param != "" {
-		return isXRDParamRequired(b.Spec.XRD, ref.Param)
+		return b != nil && isXRDParamRequired(b.Spec.XRD, ref.Param)
 	}
 	if ref.Env != "" && b != nil {
 		envDecl, ok := b.Spec.Environment[ref.Env]
 		return ok && envDecl.Default != ""
 	}
 	if ref.IsMetadataName() && b != nil {
-		if target := b.ResourceNamed(ref.Resource); target != nil {
-			if targetName, ok := targetCustomNameField(target); ok {
-				return targetName.Value != "" || targetName.Raw != "" || targetName.Template != ""
-			}
+		if visited[ref.Resource] {
+			return false
 		}
+		target := b.ResourceNamed(ref.Resource)
+		if target == nil {
+			return true
+		}
+		if target.ForEach != "" {
+			return false
+		}
+		targetName, ok := targetCustomNameField(target)
+		if !ok {
+			return true
+		}
+		return isMetadataNameFieldUnconditional(b, targetName, ref.Resource, visited)
+	}
+	return false
+}
+
+// isMetadataNameFieldUnconditional reports whether a target resource's custom
+// metadata.name field guarantees a non-empty value when referenced via
+// resources.<target>.metadata.name. Mirroring resolveMetadataNameRef, literals,
+// templates, composite.metadata.name, and any params.* or env.* wire are
+// unconditional (the latter two fall back to {{ $xr }}-<target>), while
+// resources.<other>.status.* stays conditional and chained
+// resources.<other>.metadata.name references are followed with cycle detection.
+func isMetadataNameFieldUnconditional(b *blueprint.Blueprint, targetName blueprint.Field, targetResource string, visited map[string]bool) bool {
+	if targetName.Value != "" || targetName.Raw != "" || targetName.Template != "" {
 		return true
+	}
+	from := strings.TrimSpace(targetName.From)
+	if from == "" {
+		return false
+	}
+	ref, err := blueprint.ParseFrom(from)
+	if err != nil {
+		return false
+	}
+	if ref.IsCompositeMetadataName() || ref.Param != "" || ref.Env != "" {
+		return true
+	}
+	if ref.IsMetadataName() {
+		nextVisited := make(map[string]bool, len(visited)+1)
+		for k, v := range visited {
+			nextVisited[k] = v
+		}
+		nextVisited[targetResource] = true
+		return isFieldUnconditionalVisited(b, targetName, nextVisited)
 	}
 	return false
 }
