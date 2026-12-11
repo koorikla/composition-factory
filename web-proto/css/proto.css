@@ -854,6 +854,10 @@ svg.wires path.wire-selected{stroke-width:3.75;stroke:var(--warn, #f59e0b) !impo
   font-family:var(--cond);font-size:10px;font-weight:700;letter-spacing:.05em;color:#fff;
   white-space:nowrap;flex:0 0 auto;
 }
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]) .example-icon.example-icon-token{color:var(--ground)}
+}
+:root[data-theme="dark"] .example-icon.example-icon-token{color:var(--ground)}
 .example-title{font-size:12.5px;font-weight:600;color:var(--ink);line-height:1.3}
 .example-desc{
   font-size:11px;color:var(--muted);line-height:1.42;flex:1 1 auto;margin-bottom:10px;

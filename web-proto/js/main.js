@@ -973,6 +973,8 @@ function notice(text, isError, persistent) {
     var html = "";
     list.forEach(function (ex) {
       var ic = ex.icon || { label: "EX", color: "var(--wire-xrd)" };
+      var iconColor = (ic.color || "").trim();
+      var isTokenColor = /^var\(/i.test(iconColor);
       var tagsHtml = (ex.tags || []).map(function (t) {
         return '<span class="example-tag">' + esc(t) + '</span>';
       }).join("");
@@ -994,7 +996,7 @@ function notice(text, isError, persistent) {
 
       html += '<div class="example-card" data-id="' + esc(ex.id) + '">' +
         '<div class="example-card-h">' +
-        '<span class="example-icon" style="background:' + ic.color + '">' + ic.label + '</span>' +
+        '<span class="example-icon' + (isTokenColor ? ' example-icon-token' : '') + '" style="background:' + esc(iconColor) + '">' + esc(ic.label) + '</span>' +
         '<div style="min-width:0;flex:1">' +
         '<div class="example-title">' + esc(ex.name) + '</div>' +
         '</div>' +
