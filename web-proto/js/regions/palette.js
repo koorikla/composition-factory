@@ -22,6 +22,7 @@ import { esc } from "../dom.js";
 import { fanOut, envFanOut, findEnvWires } from "../wires.js";
 import { famOf, uniqueResourceName, COLORS, deleteEnvKeyFromDoc } from "../utils.js";
 import { cleanParamRefs } from "./inspector/xrd.js";
+import { scaffoldResourceFields } from "./canvas.js";
 
 const HINT_KINDS =
   'Drag a kind onto the canvas. Schemas load per-kind — <span class="mono">4.5 KB</span> median.';
@@ -1141,33 +1142,63 @@ function nextCardPosition(d) {
   return { x: Math.max(330, maxX), y: maxY + 140 };
 }
 
-function placeKind(kindName, apiVersion, provider) {
+async function placeKind(kindName, apiVersion, provider) {
   const d = store.state.doc;
-  if (!d) return;
-  const name = uniqueResourceName(d, kindName);
-  const pos = nextCardPosition(d);
-  store.setPosition(name, pos);
-  store.select(name);
-  store.replaceDoc(function (next) {
+  if (!d || !kindName) return;
+
+  let resolvedAv = apiVersion || "";
+  let resolvedProvider = provider || "";
+  if (!resolvedAv || !resolvedProvider) {
+    const match = kinds.find(function (k) {
+      return k.kind === kindName &&
+        (!resolvedAv || k.apiVersion === resolvedAv) &&
+        (!resolvedProvider || (k.provider || "") === resolvedProvider);
+    });
+    if (match) {
+      if (!resolvedAv) resolvedAv = match.apiVersion || "";
+      if (!resolvedProvider) resolvedProvider = match.provider || "";
+    }
+  }
+
+  let flds = null;
+  if (resolvedAv && kindName) {
+    try {
+      flds = await api.getKindFields(resolvedAv, kindName, { requiredOnly: true });
+    } catch (_) {}
+  }
+
+  let finalName = "";
+  const res = await store.replaceDoc(function (next) {
     next.spec = next.spec || {};
-    if (provider && provider !== "k8s" && provider !== "cluster") {
+    if (resolvedProvider && resolvedProvider !== "k8s" && resolvedProvider !== "cluster") {
       next.spec.sources = next.spec.sources || [];
-      const isCrds = /\.ya?ml$/.test(provider);
+      const isCrds = /\.ya?ml$/.test(resolvedProvider);
       const declared = next.spec.sources.some(function (s) {
-        return isCrds ? s.crds === provider : s.provider === provider;
+        return isCrds ? s.crds === resolvedProvider : s.provider === resolvedProvider;
       });
-      if (!declared) next.spec.sources.push(isCrds ? { crds: provider } : { provider: provider });
+      if (!declared) next.spec.sources.push(isCrds ? { crds: resolvedProvider } : { provider: resolvedProvider });
     }
     next.spec.resources = next.spec.resources || [];
+    finalName = uniqueResourceName(next, kindName);
+    const pos = nextCardPosition(next);
+    store.setPosition(finalName, pos);
+    const scaffoldedFields = scaffoldResourceFields(
+      {
+        name: finalName,
+        kind: kindName,
+        provider: resolvedProvider,
+        apiVersion: resolvedAv,
+      },
+      flds
+    );
     next.spec.resources.push({
-      name: name,
+      name: finalName,
       kind: kindName,
-      provider: provider || "",
-      fields: {},
+      provider: resolvedProvider,
+      fields: scaffoldedFields,
     });
-  }).then(function (res) {
-    if (res) store.select(name);
   });
+  if (res && finalName) store.select(finalName);
 }
 
 /* ---------------- event handlers & subscriptions ---------------- */
