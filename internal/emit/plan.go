@@ -240,10 +240,10 @@ func checkResourceRequiredFields(r blueprint.Resource, crd schema.CRD, allowUnco
 }
 
 // CheckOptionalParamWires inspects all resource fields in b wired from XRD parameters (from: params.<name>).
-// For every wire where the parameter is not required (neither required nor required through a parent object)
-// but the target CRD field is effectively required (required from the root, or an ancestor branch is required
-// or kept active by another set field), it returns a diagnostic warning string naming the resource, the
-// parameter, and the field path.
+// For every wire where the parameter is not guaranteed present (neither required nor carrying an OpenAPI default
+// with required/defaulted ancestors) but the target CRD field is effectively required (required from the root,
+// or an ancestor branch is required or kept active by another set field), it returns a diagnostic warning string
+// naming the resource, the parameter, and the field path.
 func CheckOptionalParamWires(b *blueprint.Blueprint, crds []schema.CRD) []string {
 	if b == nil {
 		return nil
@@ -488,13 +488,17 @@ func isFieldUnconditional(b *blueprint.Blueprint, f blueprint.Field) bool {
 	return false
 }
 
+func isParamPresent(p blueprint.Parameter) bool {
+	return p.Required || p.Default != ""
+}
+
 func isXRDParamRequired(xrd blueprint.XRD, paramPath string) bool {
 	parts := strings.Split(paramPath, ".")
 	if len(parts) == 0 {
 		return false
 	}
 	p, ok := xrd.Parameters[parts[0]]
-	if !ok || !p.Required {
+	if !ok || !isParamPresent(p) {
 		return false
 	}
 	for i := 1; i < len(parts); i++ {
@@ -502,7 +506,7 @@ func isXRDParamRequired(xrd blueprint.XRD, paramPath string) bool {
 			return false
 		}
 		sub, ok := p.Properties[parts[i]]
-		if !ok || !sub.Required {
+		if !ok || !isParamPresent(sub) {
 			return false
 		}
 		p = sub
