@@ -1,7 +1,18 @@
 const { test, expect } = require('@playwright/test')
-const { resetDoc, ENGINE, guardPageErrors } = require('./helpers')
+const { resetDoc, ENGINE, guardPageErrors, canvasSettled } = require('./helpers')
 
 guardPageErrors()
+
+async function gotoAndSettle(page) {
+  await page.goto('/')
+  await page.waitForFunction(() => Boolean(
+    window.store &&
+    window.store.state &&
+    window.store.state.doc &&
+    (window.store.state.lastGenerate || window.store.state.generateError)
+  ))
+  await canvasSettled(page)
+}
 
 test.beforeEach(async ({ request }) => {
   await resetDoc(request)
@@ -17,7 +28,7 @@ test.describe('CF-136: Annotation form empty value and toast lifecycle', () => {
       await route.continue()
     })
 
-    await page.goto('/')
+    await gotoAndSettle(page)
     await page.click('.node[data-id="work-queue"] .node-h')
 
     const sec = page.locator('#insp .insp-sec', { hasText: /annotations/i })
@@ -47,7 +58,7 @@ test.describe('CF-136: Annotation form empty value and toast lifecycle', () => {
   })
 
   test('error text does not leak DSL mode names to the user', async ({ page }) => {
-    await page.goto('/')
+    await gotoAndSettle(page)
 
     // Dispatch error with DSL jargon to store
     await page.evaluate(() => {
@@ -64,7 +75,7 @@ test.describe('CF-136: Annotation form empty value and toast lifecycle', () => {
   })
 
   test('multi-mode error text does not leak DSL mode names', async ({ page }) => {
-    await page.goto('/')
+    await gotoAndSettle(page)
 
     await page.evaluate(() => {
       window.store.emit('error', {
@@ -80,7 +91,7 @@ test.describe('CF-136: Annotation form empty value and toast lifecycle', () => {
   })
 
   test('toast does not outlive the next successful action', async ({ page, request }) => {
-    await page.goto('/')
+    await gotoAndSettle(page)
     await page.click('.node[data-id="work-queue"] .node-h')
 
     // Trigger an error toast
@@ -112,7 +123,7 @@ test.describe('CF-136: Annotation form empty value and toast lifecycle', () => {
   })
 
   test('pressing Enter on empty value retains key and warns; pressing Enter on valid value submits and clears toast', async ({ page, request }) => {
-    await page.goto('/')
+    await gotoAndSettle(page)
     await page.click('.node[data-id="work-queue"] .node-h')
 
     const sec = page.locator('#insp .insp-sec', { hasText: /annotations/i })
@@ -143,5 +154,36 @@ test.describe('CF-136: Annotation form empty value and toast lifecycle', () => {
       return r.annotations && r.annotations['sparky.ee/owner']
         ? r.annotations['sparky.ee/owner'].value : null
     }).toBe('infra')
+  })
+
+  test('toast survives when initial loadDoc and generate are delayed before emitting error', async ({ page }) => {
+    await page.route('**/api/blueprint', async (route) => {
+      await new Promise((r) => setTimeout(r, 250))
+      await route.continue()
+    })
+    await page.route('**/api/generate', async (route) => {
+      await new Promise((r) => setTimeout(r, 150))
+      await route.continue()
+    })
+
+    await gotoAndSettle(page)
+
+    await page.evaluate(() => {
+      window.store.emit('error', {
+        message: 'resource "service-account" annotation "eks.amazonaws.com/role-arn": set exactly one of from, value, raw or template (got 0)',
+      })
+    })
+
+    const toast = page.locator('#canvas-error-toast')
+    await expect(toast).toBeVisible()
+    // Ensure initial loadDoc/generate settled and no trailing debounced generate clears the toast
+    await page.waitForFunction(() => Boolean(
+      window.store &&
+      window.store.state &&
+      window.store.state.doc &&
+      (window.store.state.lastGenerate || window.store.state.generateError)
+    ))
+    await page.waitForTimeout(500)
+    await expect(toast).toBeVisible()
   })
 })
