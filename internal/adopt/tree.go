@@ -366,11 +366,7 @@ func AdoptTree(dirPath string, opts Options) (*blueprint.Blueprint, *LossReport,
 		parseXRDDoc(matchedXRD, bp, report)
 	}
 
-	// 4. Process EnvironmentConfig documents and Composition spec.environment
-	parseEnvironmentConfigDocs(envConfigDocs, bp, report)
-	extractSpecEnvironmentConfigs(spec, bp)
-
-	// 5. Process Composition resources/pipeline
+	// 4. Process Composition resources/pipeline
 	defaultProvider := opts.DefaultProviderRef
 	if defaultProvider == "" && len(bp.Spec.Sources) > 0 && bp.Spec.Sources[0].Provider != "" {
 		defaultProvider = bp.Spec.Sources[0].Provider
@@ -390,12 +386,21 @@ func AdoptTree(dirPath string, opts Options) (*blueprint.Blueprint, *LossReport,
 		}
 	}
 
+	parseEnvironmentConfigDocs(envConfigDocs, bp, report)
+
 	// Restore declared type, default, and description for environment keys from annotation
 	if len(annotatedEnvKeys) > 0 && bp.Spec.Environment == nil {
 		bp.Spec.Environment = make(map[string]blueprint.EnvironmentKey, len(annotatedEnvKeys))
 	}
 	for k, v := range annotatedEnvKeys {
 		bp.Spec.Environment[k] = v
+	}
+
+	if len(bp.Spec.Environment) == 0 && len(bp.Spec.EnvironmentConfigs) > 0 {
+		for _, cfg := range bp.Spec.EnvironmentConfigs {
+			report.Record(fmt.Sprintf("environmentConfig.%s", cfg.Name), "EnvironmentConfig declared without any environment keys")
+		}
+		bp.Spec.EnvironmentConfigs = nil
 	}
 
 	// 5. Set defaults for any missing XRD fields
@@ -441,8 +446,6 @@ func AdoptTree(dirPath string, opts Options) (*blueprint.Blueprint, *LossReport,
 
 	pruneUnknownForProviderFields(bp, opts, report)
 
-	checkEnvironmentFieldSchemaContradictions(bp, opts, report, annotatedEnvKeys)
-
 	if len(xrdDocs) == 0 {
 		pruneOrphanedParameters(bp, opts.BaseBlueprint, report)
 	}
@@ -451,13 +454,6 @@ func AdoptTree(dirPath string, opts Options) (*blueprint.Blueprint, *LossReport,
 	// Compositions. Settle what they prove and name the rest as lost.
 	if len(xrdDocs) == 0 {
 		applyXRDlessEvidence(bp, []map[string]any{compDoc}, synthesized, report, opts.BaseBlueprint, opts.Store)
-	}
-
-	if len(bp.Spec.Environment) == 0 && len(bp.Spec.EnvironmentConfigs) > 0 {
-		for _, cfg := range bp.Spec.EnvironmentConfigs {
-			report.Record(fmt.Sprintf("environmentConfig.%s", cfg.Name), "EnvironmentConfig declared without any environment keys")
-		}
-		bp.Spec.EnvironmentConfigs = nil
 	}
 
 	if err := bp.Validate(); err != nil {

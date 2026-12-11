@@ -579,7 +579,44 @@ func Adopt(manifest []byte, opts Options) (*blueprint.Blueprint, *LossReport, er
 	parseEnvironmentConfigDocs(envConfigDocs, bp, report)
 
 	// 4.5. Process Composition spec.environment
-	extractSpecEnvironmentConfigs(spec, bp)
+	if envMap, ok := spec["environment"].(map[string]any); ok {
+		if envConfigs, ok := envMap["environmentConfigs"].([]any); ok && len(bp.Spec.EnvironmentConfigs) == 0 {
+			var extracted []blueprint.EnvironmentConfig
+			for _, item := range envConfigs {
+				itemMap, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				var cfg blueprint.EnvironmentConfig
+				if selMap, ok := itemMap["selector"].(map[string]any); ok {
+					if mlMap, ok := selMap["matchLabels"].(map[string]any); ok {
+						ml := make(map[string]string)
+						for k, v := range mlMap {
+							if s, ok := v.(string); ok {
+								ml[k] = s
+							}
+						}
+						if len(ml) > 0 {
+							cfg.Selector = &blueprint.EnvironmentConfigSelector{
+								MatchLabels: ml,
+							}
+						}
+					}
+				}
+				if refMap, ok := itemMap["ref"].(map[string]any); ok {
+					if name, ok := refMap["name"].(string); ok && name != "" {
+						cfg.Name = name
+					}
+				}
+				if cfg.Name != "" || cfg.Selector != nil {
+					extracted = append(extracted, cfg)
+				}
+			}
+			if len(extracted) > 0 {
+				bp.Spec.EnvironmentConfigs = extracted
+			}
+		}
+	}
 
 	// 5. Parse Pipeline or Classic Resources
 	nameMapping := make(map[string]string)
@@ -827,68 +864,10 @@ func splitYAML(data []byte) ([]map[string]any, error) {
 	return docs, nil
 }
 
-// extractSpecEnvironmentConfigs populates bp.Spec.EnvironmentConfigs from
-// Composition spec.environment.environmentConfigs when bp.Spec.EnvironmentConfigs is empty.
-func extractSpecEnvironmentConfigs(spec map[string]any, bp *blueprint.Blueprint) {
-	if spec == nil || bp == nil || len(bp.Spec.EnvironmentConfigs) > 0 {
-		return
-	}
-	envMap, ok := spec["environment"].(map[string]any)
-	if !ok {
-		return
-	}
-	envConfigs, ok := envMap["environmentConfigs"].([]any)
-	if !ok {
-		return
-	}
-	var extracted []blueprint.EnvironmentConfig
-	for _, item := range envConfigs {
-		itemMap, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		var cfg blueprint.EnvironmentConfig
-		if selMap, ok := itemMap["selector"].(map[string]any); ok {
-			if mlMap, ok := selMap["matchLabels"].(map[string]any); ok {
-				ml := make(map[string]string)
-				for k, v := range mlMap {
-					if s, ok := v.(string); ok {
-						ml[k] = s
-					}
-				}
-				if len(ml) > 0 {
-					cfg.Selector = &blueprint.EnvironmentConfigSelector{
-						MatchLabels: ml,
-					}
-				}
-			}
-		}
-		if refMap, ok := itemMap["ref"].(map[string]any); ok {
-			if name, ok := refMap["name"].(string); ok && name != "" {
-				cfg.Name = name
-			}
-		}
-		if cfg.Name != "" || cfg.Selector != nil {
-			extracted = append(extracted, cfg)
-		}
-	}
-	if len(extracted) > 0 {
-		bp.Spec.EnvironmentConfigs = extracted
-	}
-}
-
 // checkCompositionSpecFields inspects Composition.spec for unsupported fields and records them in report.
 func checkCompositionSpecFields(spec map[string]any, report *LossReport) {
 	if report == nil || spec == nil {
 		return
-	}
-	recordIfAbsent := func(path, reason string) {
-		for _, d := range report.Drops {
-			if d.Path == path {
-				return
-			}
-		}
-		report.Record(path, reason)
 	}
 	specKeys := make([]string, 0, len(spec))
 	for k := range spec {
@@ -899,30 +878,17 @@ func checkCompositionSpecFields(spec map[string]any, report *LossReport) {
 		if k == "compositeTypeRef" || k == "mode" || k == "pipeline" || k == "resources" || k == "patchSets" {
 			continue
 		}
-		if k == "environment" {
-			envMap, ok := spec[k].(map[string]any)
-			if !ok {
-				recordIfAbsent("spec.environment", "environment is not supported in blueprint")
-				continue
+		path := fmt.Sprintf("spec.%s", k)
+		alreadyRecorded := false
+		for _, d := range report.Drops {
+			if d.Path == path {
+				alreadyRecorded = true
+				break
 			}
-			envKeys := make([]string, 0, len(envMap))
-			for ek := range envMap {
-				envKeys = append(envKeys, ek)
-			}
-			sort.Strings(envKeys)
-			for _, ek := range envKeys {
-				if ek == "environmentConfigs" {
-					if _, isSlice := envMap[ek].([]any); isSlice {
-						continue
-					}
-					recordIfAbsent("spec.environment.environmentConfigs", "environment.environmentConfigs must be a list")
-					continue
-				}
-				recordIfAbsent(fmt.Sprintf("spec.environment.%s", ek), fmt.Sprintf("environment.%s is not supported in blueprint", ek))
-			}
-			continue
 		}
-		recordIfAbsent(fmt.Sprintf("spec.%s", k), fmt.Sprintf("%s is not supported in blueprint", k))
+		if !alreadyRecorded {
+			report.Record(path, fmt.Sprintf("%s is not supported in blueprint", k))
+		}
 	}
 }
 
