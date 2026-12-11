@@ -876,8 +876,8 @@ export async function renderXRD() {
     h += '<div class="fld"><div class="frow" style="margin-bottom:3px;gap:4px">' +
       '<input class="tin bold" data-pn="' + esc(n) + '" value="' + esc(n) + '" aria-label="Parameter name"' +
       (locked ? ' readonly title="providerName is required for managed resources in Namespaced XRD" style="min-width:70px;flex:1 1 auto;cursor:not-allowed;opacity:0.75"' : ' style="min-width:70px;flex:1 1 auto"') + '>' +
-      '<select class="tsel" data-pt="' + esc(n) + '" aria-label="Parameter type" style="flex:0 0 auto"' +
-      (locked ? ' disabled title="providerName type must be string" style="cursor:not-allowed"' : '') + '>' +
+      '<select class="tsel" data-pt="' + esc(n) + '" aria-label="Parameter type"' +
+      (locked ? ' disabled title="providerName type must be string" style="flex:0 0 auto;cursor:not-allowed"' : ' style="flex:0 0 auto"') + '>' +
       PARAM_TYPES.map(function (t) {
         return "<option" + (t === p.type ? " selected" : "") + ">" + t + "</option>";
       }).join("") + "</select>" +
