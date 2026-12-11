@@ -283,8 +283,17 @@ func typedScalar(v string, sn *schema.Node) *yaml.Node {
 		}
 	case "number":
 		if x, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(x) && !math.IsInf(x, 0) {
-			n.Tag = "!!float"
-			return n
+			// Match yaml.v3's scalar tag resolution so whole numbers (which
+			// resolve to !!int in YAML 1.2) do not get an explicit "!!float 20"
+			// tag when encoded.
+			var probe yaml.Node
+			if err := yaml.Unmarshal([]byte(v), &probe); err == nil && len(probe.Content) == 1 {
+				switch probe.Content[0].Tag {
+				case "!!int", "!!float":
+					n.Tag = probe.Content[0].Tag
+					return n
+				}
+			}
 		}
 	case "boolean":
 		if v == "true" || v == "false" {
