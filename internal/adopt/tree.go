@@ -286,6 +286,7 @@ func AdoptTree(dirPath string, opts Options) (*blueprint.Blueprint, *LossReport,
 	}
 
 	// 2. Process metadata and compositeTypeRef from the chosen Composition
+	var annotatedEnvKeys map[string]blueprint.EnvironmentKey
 	if meta, ok := compDoc["metadata"].(map[string]any); ok {
 		if bp.Metadata.Name == "" {
 			if name, ok := meta["name"].(string); ok && name != "" {
@@ -303,6 +304,10 @@ func AdoptTree(dirPath string, opts Options) (*blueprint.Blueprint, *LossReport,
 				var envKeys map[string]blueprint.EnvironmentKey
 				if err := json.Unmarshal([]byte(envKeysRaw), &envKeys); err == nil && len(envKeys) > 0 {
 					bp.Spec.Environment = envKeys
+					annotatedEnvKeys = make(map[string]blueprint.EnvironmentKey, len(envKeys))
+					for k, v := range envKeys {
+						annotatedEnvKeys[k] = v
+					}
 				}
 			}
 		}
@@ -377,6 +382,15 @@ func AdoptTree(dirPath string, opts Options) (*blueprint.Blueprint, *LossReport,
 	}
 
 	parseEnvironmentConfigDocs(envConfigDocs, bp, report)
+
+	// Restore declared type, default, and description for environment keys from annotation
+	if len(annotatedEnvKeys) > 0 && bp.Spec.Environment == nil {
+		bp.Spec.Environment = make(map[string]blueprint.EnvironmentKey, len(annotatedEnvKeys))
+	}
+	for k, v := range annotatedEnvKeys {
+		bp.Spec.Environment[k] = v
+	}
+
 	if len(bp.Spec.Environment) == 0 && len(bp.Spec.EnvironmentConfigs) > 0 {
 		for _, cfg := range bp.Spec.EnvironmentConfigs {
 			report.Record(fmt.Sprintf("environmentConfig.%s", cfg.Name), "EnvironmentConfig declared without any environment keys")
