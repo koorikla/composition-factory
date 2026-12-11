@@ -42,7 +42,7 @@ var root = null;
 var booted = false;
 
 var el = {};
-var tab = "comp";          // "comp" | "xrd" | "fns" | "bp" | "pkg" | "rbac" | "runtime" | "tpl:<file>" | "pc:<family>"
+var tab = "comp";          // "comp" | "xrd" | "fns" | "rbac.yaml" | "bp" | "pkg" | "rbac" | "runtime" | "tpl:<file>" | "pc:<family>"
 var genTimer = null;
 var collapsedGroups = {};
 var rbacCache = null;      // invalidated on every doc emit
@@ -102,14 +102,19 @@ function buildTree() {
   });
 
   // 2. Crossplane Compositions & Definitions
+  var engineItems = [
+    { key: "comp", name: "composition.yaml", icon: "🧩", path: compPath },
+    { key: "xrd", name: "definition.yaml", icon: "📋", path: xrdPath },
+    { key: "fns", name: "functions.yaml", icon: "λ", path: "functions.yaml" },
+  ];
+  var rbacOut = matchOutput("rbac.yaml");
+  if (rbacOut) {
+    engineItems.push({ key: "rbac.yaml", name: "rbac.yaml", icon: "🛡️", path: rbacOut.path });
+  }
   categories.push({
     id: "engine",
     title: "Compositions & XRDs",
-    items: [
-      { key: "comp", name: "composition.yaml", icon: "🧩", path: compPath },
-      { key: "xrd", name: "definition.yaml", icon: "📋", path: xrdPath },
-      { key: "fns", name: "functions.yaml", icon: "λ", path: "functions.yaml" },
-    ]
+    items: engineItems
   });
 
   // 3. Templates (if FileSystem mode)
@@ -214,13 +219,21 @@ function updateBreadcrumb() {
 function buildTabs() {
   var bpLabel = bpFileLabel(store.state.doc);
   var genFailed = !store.state.lastGenerate || !!store.state.generateError;
+  var rbacOut = matchOutput("rbac.yaml");
+  if (!genFailed && tab === "rbac.yaml" && !rbacOut) {
+    tab = "comp";
+  }
   var genDis = genFailed ? ' disabled aria-disabled="true"' : '';
   var h =
     '<button data-t="comp" aria-pressed="' + (tab === "comp") + '"' + genDis + '>composition.yaml</button>' +
     '<button data-t="xrd" aria-pressed="' + (tab === "xrd") + '"' + genDis + '>definition.yaml</button>' +
-    '<button data-t="fns" aria-pressed="' + (tab === "fns") + '"' + genDis + '>functions.yaml</button>' +
-    '<button data-t="bp" aria-pressed="' + (tab === "bp") + '">' + esc(bpLabel) + '</button>';
-  h += '<button data-t="pkg" aria-pressed="' + (tab === "pkg") + '">package.yaml</button>';
+    '<button data-t="fns" aria-pressed="' + (tab === "fns") + '"' + genDis + '>functions.yaml</button>';
+  if (rbacOut) {
+    h += '<button data-t="rbac.yaml" aria-pressed="' + (tab === "rbac.yaml") + '"' + genDis + '>rbac.yaml</button>';
+  }
+  h +=
+    '<button data-t="bp" aria-pressed="' + (tab === "bp") + '">' + esc(bpLabel) + '</button>' +
+    '<button data-t="pkg" aria-pressed="' + (tab === "pkg") + '">package.yaml</button>';
 
   var g = store.state.lastGenerate;
   var outputs = (g && g.outputs || []);
@@ -255,7 +268,7 @@ function buildTabs() {
 
 function selectTab(newTab) {
   var genFailed = !store.state.lastGenerate || !!store.state.generateError;
-  var isEngineTab = (newTab === "comp" || newTab === "xrd" || newTab === "fns" || newTab === "runtime" || newTab.indexOf("tpl:") === 0 || newTab.indexOf("pc:") === 0);
+  var isEngineTab = (newTab === "comp" || newTab === "xrd" || newTab === "fns" || newTab === "rbac.yaml" || newTab === "runtime" || newTab.indexOf("tpl:") === 0 || newTab.indexOf("pc:") === 0);
   if (genFailed && isEngineTab) {
     return;
   }
@@ -280,6 +293,12 @@ function matchOutput(which) {
   if (which === "fns") {
     for (var k = 0; k < outputs.length; k++) {
       if (/functions\.yaml$/.test(outputs[k].path)) return outputs[k];
+    }
+    return null;
+  }
+  if (which === "rbac.yaml") {
+    for (var r = 0; r < outputs.length; r++) {
+      if (/(?:^|[\\/])rbac\.yaml$/.test(outputs[r].path)) return outputs[r];
     }
     return null;
   }
