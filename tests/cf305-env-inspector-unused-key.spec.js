@@ -24,6 +24,7 @@ test.describe('CF-305 (#193) — Environment inspector reports key as unused whe
 
     await page.goto('/');
     await canvasSettled(page);
+    await page.waitForFunction(() => Boolean(window.store && window.store.state && window.store.state.doc));
 
     await page.evaluate(() => {
       window.store.state.doc.spec.resources[0].connectionSecret = { name: 'env.secretName' };

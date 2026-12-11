@@ -37,6 +37,11 @@ test('CF-010: Output drawer feedback distinguishes preview vs disk write', async
 
 test('CF-011: Store errors trigger visible error toast and red status chip', async ({ page }) => {
   await page.goto('/');
+  await canvasSettled(page);
+  await page.waitForFunction(() => Boolean(
+    window.store && window.store.state && window.store.state.doc && window.store.state.lastGenerate
+  ));
+  await expect(page.locator('#valid')).toContainText('preview ·');
 
   // Dispatch an error via store
   await page.evaluate(() => {

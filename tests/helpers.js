@@ -106,15 +106,24 @@ module.exports.guardPageErrors = guardPageErrors
        this reproduces on headless Linux and not on a Mac.
 */
 
-/** Resolve once the canvas has stopped moving: fonts loaded, node boxes and
- *  wire paths identical across consecutive animation frames. */
+/** Resolve once the canvas has stopped moving: initial doc loaded (when a
+ *  live store exists), fonts loaded, node boxes and wire paths identical
+ *  across consecutive animation frames. */
 async function canvasSettled(page, options) {
   const timeout = (options && options.timeout) || 10000
+  const deadline = Date.now() + timeout
+  await page.waitForFunction(
+    () => !window.store || (window.store.state && window.store.state.doc),
+    null,
+    { timeout }
+  )
   await page.evaluate(async () => {
     delete window.__cfSettle
     if (document.fonts) await document.fonts.ready
   })
+  const remaining = Math.max(1, deadline - Date.now())
   await page.waitForFunction(() => {
+    if (window.store && !(window.store.state && window.store.state.doc)) return false
     const sig =
       [...document.querySelectorAll('svg.wires path.wire-path')]
         .map((p) => p.getAttribute('d')).join('|') + '#' +
@@ -123,7 +132,7 @@ async function canvasSettled(page, options) {
     const s = window.__cfSettle || (window.__cfSettle = { sig: null, n: 0 })
     if (sig !== s.sig) { s.sig = sig; s.n = 0; return false }
     return ++s.n >= 3
-  }, null, { polling: 'raf', timeout })
+  }, null, { polling: 'raf', timeout: remaining })
 }
 
 /** boundingBox() that cannot return null: waits for the element to be visible
