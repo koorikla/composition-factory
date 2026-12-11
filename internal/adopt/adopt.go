@@ -1458,6 +1458,7 @@ var (
 	reWhenIfEnvEqRev        = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:and\s+\(hasKey\s+\$env\s+["'][^"']+["']\)\s+)?(?:\(?eq\s+["']?([^"']*?)["']?\s+\$env\.([a-zA-Z0-9_.-]+)\)?|\(?eq\s+["']?([^"']*?)["']?\s+(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?\(?\s*index\s+\$env\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?\s*\)?)\)?|\(?eq\s+["']?([^"']*?)["']?\s+(?:\(?\s*ternary\s+\$env\.([a-zA-Z0-9_.-]+)\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?\s*\)?)\)?|\(?eq\s+["']?([^"']*?)["']?\s+(?:\(?\s*ternary\s+\(?\s*index\s+\(?\s*\$env\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?\s*\)?)\)?)\)*\s*-?\}\}`)
 	reWhenIfEnvNeRev        = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:or\s+\(not\s+\(hasKey\s+\$env\s+["'][^"']+["']\)\)\s+)?(?:\(?ne\s+["']?([^"']*?)["']?\s+\$env\.([a-zA-Z0-9_.-]+)\)?|\(?ne\s+["']?([^"']*?)["']?\s+(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?\(?\s*index\s+\$env\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?\s*\)?)\)?|\(?ne\s+["']?([^"']*?)["']?\s+(?:\(?\s*ternary\s+\$env\.([a-zA-Z0-9_.-]+)\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?\s*\)?)\)?|\(?ne\s+["']?([^"']*?)["']?\s+(?:\(?\s*ternary\s+\(?\s*index\s+\(?\s*\$env\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?\s*\)?)\)?)\)*\s*-?\}\}`)
 	reForEachLoop           = regexp.MustCompile(`\{\{-?\s*range\s+\$i\s*:=\s*until\s+\(int\s*(?:\(?\s*default\s+(?:["'][^"']*["']|\S+)\s+)?(?:\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.([a-zA-Z0-9_.-]+)\s*\)?|\(?\s*index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?)\s*(?:\|\s*default\s+(?:["'][^"']*["']|\S+)\s*)?\)?\s*\)\s*-?\}\}`)
+	reForEachRangeDirective = regexp.MustCompile(`(?s)\{\{-?\s*(range(?:\s|\().*?)\s*-?\}\}`)
 	reForEachDefault        = regexp.MustCompile(`(?:default\s+(?:["']([^"']*)["']|([^\s)]+))|\|\s*default\s+(?:["']([^"']*)["']|([^\s)]+))|ternary\s+(?:\$env\.[a-zA-Z0-9_.-]+|\(?\s*index\s+[^)]+\))\s+(?:["']([^"']*)["']|([^\s)]+))\s+\(?\s*hasKey)`)
 	reForEachEnvLoop        = regexp.MustCompile(`\{\{-?\s*range\s+\$i\s*:=\s*until\s+\(int\s*(?:(?:\(?\s*default\s+(?:["'][^"']*["']|\S+)\s+)?(?:\(?\s*\$env\.([a-zA-Z0-9_.-]+)\s*\)?|\(?\s*index\s+\(?\s*\$env\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?)\s*(?:\|\s*default\s+(?:["'][^"']*["']|\S+)\s*)?|\(?\s*ternary\s+(?:\$env\.([a-zA-Z0-9_.-]+)|\(?\s*index\s+\(?\s*\$env\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?)\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?)\s*\)*\s*-?\}\}`)
 	reForEachStatusLoop     = regexp.MustCompile(`\{\{-?\s*range\s+\$i\s*:=\s*until\s+\(int\s*(?:\(?\s*default\s+(?:["'][^"']*["']|\S+)\s+)?(?:\(*\s*index\s+\$?[.]?observed\.resources\s+["'\x60]([^"'\x60]+)["'\x60]\s*\)(?:\.resource)?\.status\.([a-zA-Z0-9_.-]+)|\(*\s*\$?[.]?observed\.resources\.([a-zA-Z0-9_-]+)(?:\.resource)?\.status\.([a-zA-Z0-9_.-]+)|\(*\s*\(+\s*getComposedResource\s+(?:(?:\([^)]+\)|[^\s"'\x60\)]+)\s+["'\x60]([^"'\x60]+)["'\x60]|["'\x60]([^"'\x60]+)["'\x60]\s+(?:\([^)]+\)|[^\s"'\x60\)]+))(?:\s*\))+\s*(?:\.resource)?\.status\.([a-zA-Z0-9_.-]+))\s*(?:\|\s*default\s+(?:["'][^"']*["']|\S+)\s*)?(?:\s*\))*\s*\)\s*-?\}\}`)
@@ -3195,6 +3196,8 @@ func extractForEachGuard(text string, bp *blueprint.Blueprint, report *LossRepor
 	if text == "" {
 		return ""
 	}
+	matchedAction := ""
+	result := ""
 	if m := reForEachEnvLoop.FindStringSubmatch(text); len(m) >= 2 {
 		var key string
 		for i := 1; i < len(m); i++ {
@@ -3214,7 +3217,8 @@ func extractForEachGuard(text string, bp *blueprint.Blueprint, report *LossRepor
 			if defVal := extractForEachDefault(m[0]); defVal != "" {
 				ensureEnvDefault(bp, key, defVal)
 			}
-			return fmt.Sprintf("env.%s", key)
+			matchedAction = m[0]
+			result = fmt.Sprintf("env.%s", key)
 		}
 	} else if m := reForEachStatusLoop.FindStringSubmatch(text); len(m) >= 3 {
 		resName := m[1]
@@ -3232,7 +3236,8 @@ func extractForEachGuard(text string, bp *blueprint.Blueprint, report *LossRepor
 			statusPath = m[7]
 		}
 		if resName != "" && statusPath != "" {
-			return fmt.Sprintf("resources.%s.status.%s", resName, statusPath)
+			matchedAction = m[0]
+			result = fmt.Sprintf("resources.%s.status.%s", resName, statusPath)
 		}
 	} else if m := reForEachLoop.FindStringSubmatch(text); len(m) >= 2 {
 		pName := m[1]
@@ -3247,10 +3252,20 @@ func extractForEachGuard(text string, bp *blueprint.Blueprint, report *LossRepor
 				return ""
 			}
 			ensureParamDeclaredTyped(bp, pName, "integer")
-			return fmt.Sprintf("params.%s", pName)
+			matchedAction = m[0]
+			result = fmt.Sprintf("params.%s", pName)
 		}
 	}
-	return ""
+	if report != nil {
+		for _, m := range reForEachRangeDirective.FindAllStringSubmatch(text, -1) {
+			if matchedAction != "" && m[0] == matchedAction {
+				continue
+			}
+			directive := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(m[1]), "-"))
+			report.Record("template.forEach", fmt.Sprintf("unsupported Go template range directive %q could not be mapped to forEach", directive))
+		}
+	}
+	return result
 }
 
 func parseGoTemplateBodyWithTracker(tmpl string, bp *blueprint.Blueprint, opts Options, report *LossReport, nameMapping map[string]string, tracker *paramDefaultTracker) error {
@@ -3383,6 +3398,7 @@ func parseGoTemplateBodyWithTracker(tmpl string, bp *blueprint.Blueprint, opts O
 		lastYAMLLine := -1
 		var controlStack []tmplControlFrame
 		var droppedElses []droppedElseBlock
+		var strippedRanges []indexedLine
 		for i, line := range lines {
 			trimmed := strings.TrimSpace(line)
 			if strings.HasPrefix(trimmed, "{{") && strings.HasSuffix(trimmed, "}}") {
@@ -3401,7 +3417,10 @@ func parseGoTemplateBodyWithTracker(tmpl string, bp *blueprint.Blueprint, opts O
 					case strings.HasPrefix(inner, "if ") || strings.HasPrefix(inner, "if\t") || strings.HasPrefix(inner, "if("):
 						controlStack = append(controlStack, tmplControlFrame{kind: "if", cond: inner})
 						continue
-					case strings.HasPrefix(inner, "range ") || strings.HasPrefix(inner, "range\t"):
+					case strings.HasPrefix(inner, "range ") || strings.HasPrefix(inner, "range\t") || strings.HasPrefix(inner, "range("):
+						if inElseBranchIdx(controlStack) == -1 {
+							strippedRanges = append(strippedRanges, indexedLine{lineIdx: i, text: inner})
+						}
 						controlStack = append(controlStack, tmplControlFrame{kind: "range", cond: inner})
 						continue
 					case strings.HasPrefix(inner, "with ") || strings.HasPrefix(inner, "with\t"):
@@ -3516,6 +3535,11 @@ func parseGoTemplateBodyWithTracker(tmpl string, bp *blueprint.Blueprint, opts O
 		}
 		if f := extractForEachGuard(tailText, bp, report); f != "" {
 			nextForEach = f
+		}
+		for _, sr := range strippedRanges {
+			if sr.lineIdx > firstYAMLLine && sr.lineIdx < lastYAMLLine {
+				report.Record("template.forEach", fmt.Sprintf("unsupported Go template range directive %q inside resource body could not be mapped to forEach", sr.text))
+			}
 		}
 
 		cleanYAML := strings.Join(filteredLines, "\n")
