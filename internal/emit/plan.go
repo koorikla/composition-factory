@@ -467,6 +467,9 @@ func isFieldUnconditional(b *blueprint.Blueprint, f blueprint.Field) bool {
 	if err != nil {
 		return false
 	}
+	if ref.IsCompositeMetadataName() {
+		return true
+	}
 	if ref.Param != "" {
 		return isXRDParamRequired(b.Spec.XRD, ref.Param)
 	}

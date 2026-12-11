@@ -95,6 +95,20 @@ func planAnnotations(r blueprint.Resource, b *blueprint.Blueprint, crds []schema
 			if err != nil {
 				return nil, fmt.Errorf("resource %q annotation %q: %w", r.Name, k, err)
 			}
+			if ref.IsCompositeMetadataName() {
+				plan = append(plan, forProviderField{
+					path:  k,
+					rhs:   "{{ $xr | quote }}",
+					guard: "",
+					structured: structuredRHS{
+						kind:       rhsCompositeMetadata,
+						rawExpr:    "$xr",
+						targetType: "string",
+						sourceType: "string",
+					},
+				})
+				continue
+			}
 			if ref.Resource != "" {
 				if ref.IsMetadataName() {
 					sMeta, rhsMeta, guardMeta, err := resolveMetadataNameRef(r, fmt.Sprintf("annotation %q", k), ref, b, crds, wantNamespaced, "string", false, nil)

@@ -244,3 +244,36 @@ func TestValidateRejectsMetadataNameWireToUnknownResource(t *testing.T) {
 		t.Errorf("err = %v, want it to name missing resource", err)
 	}
 }
+
+func TestParseFromCompositeMetadataName(t *testing.T) {
+	ref, err := ParseFrom("composite.metadata.name")
+	if err != nil {
+		t.Fatalf("ParseFrom(composite.metadata.name): %v", err)
+	}
+	if !ref.IsCompositeMetadataName() {
+		t.Errorf("IsCompositeMetadataName() = false, want true")
+	}
+	if ref.IsMetadataName() {
+		t.Errorf("IsMetadataName() = true, want false")
+	}
+	for _, bad := range []string{"composite.metadata.uid", "composite.spec.name", "composite."} {
+		if _, err := ParseFrom(bad); err == nil {
+			t.Errorf("ParseFrom(%q) = nil, want error", bad)
+		}
+	}
+}
+
+func TestValidateAcceptsCompositeMetadataNameEverywhere(t *testing.T) {
+	b := scalarBlueprint(func(b *Blueprint) {
+		b.Spec.Resources[0].Fields["region"] = Field{From: CompositeMetadataNameRef}
+		b.Spec.Resources[0].Envelope = map[string]Field{
+			"writeConnectionSecretToRef.name": {From: CompositeMetadataNameRef},
+		}
+		b.Spec.Resources[0].Annotations = map[string]Field{
+			"example.com/xr-name": {From: CompositeMetadataNameRef},
+		}
+	})
+	if err := b.Validate(); err != nil {
+		t.Fatalf("Validate() = %v, want nil", err)
+	}
+}

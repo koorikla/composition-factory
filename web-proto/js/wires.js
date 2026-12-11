@@ -12,10 +12,13 @@ import { isRawEnvRef, isWhenReferencingEnv } from "./utils.js";
 /**
  * Parse a from: expression into its wire descriptor.
  * @param {string} from
- * @returns {{kind: "param", param: string}|{kind: "env", key: string}|{kind: "status", resource: string, statusPath: string}|null}
+ * @returns {{kind: "param", param: string}|{kind: "env", key: string}|{kind: "status", resource: string, statusPath: string}|{kind: "composite", path: string}|null}
  */
 export function parseFrom(from) {
   if (typeof from !== "string") return null;
+  if (from === "composite.metadata.name") {
+    return { kind: "composite", path: "metadata.name" };
+  }
   if (from.indexOf("params.") === 0) {
     return { kind: "param", param: from.slice("params.".length) };
   }
@@ -94,6 +97,15 @@ export function listWires(doc) {
             from: f.from,
             isEnvelope: !!isEnv
           });
+        } else if (parsed.kind === "composite") {
+          out.push({
+            kind: "composite",
+            srcPath: parsed.path,
+            resource: r.name,
+            path: isEnv ? ("envelope." + path) : path,
+            from: f.from,
+            isEnvelope: !!isEnv
+          });
         }
       });
     };
@@ -116,6 +128,9 @@ export function listWires(doc) {
         } else if (parsed.kind === "status") {
           out.push({ kind: "status", srcResource: parsed.resource, srcPath: parsed.statusPath,
             resource: r.name, path: "annotations." + key, from: f.from, isAnnotation: true });
+        } else if (parsed.kind === "composite") {
+          out.push({ kind: "composite", srcPath: parsed.path, resource: r.name,
+            path: "annotations." + key, from: f.from, isAnnotation: true });
         }
       });
     }

@@ -41,9 +41,9 @@ export async function commitEnvelopeValue(path, kind, text) {
   var res = state.selectedResource();
   if (!res) return;
   var entry = state.envelopeEntryOf(res, path);
-  var isWired = entry && (entry.from || entry.raw === "{{ $xr }}");
+  var isWired = entry && !!entry.from;
   if (isWired && kind === "value") {
-    var wireSrc = entry.from || "XR name ($xr)";
+    var wireSrc = entry.from === "composite.metadata.name" ? "XR name ($xr)" : entry.from;
     if (!confirm('This envelope field is wired from "' + wireSrc + '". Overwrite the wire with a literal value?')) {
       state.render();
       return;
@@ -178,9 +178,9 @@ export var boxClickActions = [
       var m = mb.getAttribute("data-m");
       var res = state.selectedResource();
       var entry = isEnv ? (res ? state.envelopeEntryOf(res, path) : null) : (res ? state.entryOf(res, path) : null);
-      var isWired = entry && (entry.from || (isEnv && entry.raw === "{{ $xr }}"));
+      var isWired = entry && !!entry.from;
       if (isWired && (m === "v" || m === "r")) {
-        var wireSrc = entry.from || "XR name ($xr)";
+        var wireSrc = entry.from === "composite.metadata.name" ? "XR name ($xr)" : entry.from;
         if (!confirm('This field is wired from "' + wireSrc + '". Switch modes and overwrite the wire?')) return;
       }
       var mKey = isEnv ? ("env:" + path) : path;
@@ -982,7 +982,7 @@ export function onBoxChange(e) {
     const v = t.value;
     if (v === "__new__") { state.pendingNewParam = path; state.render(); return; }
     if (!v) return;
-    const fromVal = (v.indexOf("params.") === 0 || v.indexOf("resources.") === 0 || v.indexOf("env.") === 0) ? v : ("params." + v);
+    const fromVal = (v.indexOf("params.") === 0 || v.indexOf("resources.") === 0 || v.indexOf("env.") === 0 || v.indexOf("composite.") === 0) ? v : ("params." + v);
     if (t.getAttribute("data-fld-req") === "true" && isOptParamWire(fromVal, paramsOf(doc))) {
       const parentCard = t.closest(".bound");
       const existingWarn = parentCard && parentCard.parentElement && parentCard.parentElement.querySelector(".wire-warn");
@@ -1005,11 +1005,11 @@ export function onBoxChange(e) {
     if (v === "__new__") { state.pendingNewParam = "env:" + path; state.render(); return; }
     if (!v) return;
     if (v === "$xr") {
-      state.setEnvelopeField(path, { from: "", value: "", raw: "{{ $xr }}" })
+      state.setEnvelopeField(path, { from: "composite.metadata.name", value: "", raw: "" })
         .then(function (r) { if (r !== null) { delete state.uiMode["env:" + path]; state.pendingNewParam = null; } });
       return;
     }
-    const fromVal = (v.indexOf("params.") === 0 || v.indexOf("resources.") === 0 || v.indexOf("env.") === 0) ? v : ("params." + v);
+    const fromVal = (v.indexOf("params.") === 0 || v.indexOf("resources.") === 0 || v.indexOf("env.") === 0 || v.indexOf("composite.") === 0) ? v : ("params." + v);
     if (t.getAttribute("data-fld-req") === "true" && isOptParamWire(fromVal, paramsOf(doc))) {
       const parentCard = t.closest(".bound");
       const existingWarn = parentCard && parentCard.parentElement && parentCard.parentElement.querySelector(".wire-warn");

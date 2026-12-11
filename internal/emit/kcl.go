@@ -567,6 +567,11 @@ func kclStructuredRHS(s structuredRHS, fallbackRHS string) string {
 			return fmt.Sprintf("base64.encode(%s)", expr)
 		}
 		return expr
+	case rhsCompositeMetadata:
+		if s.isByte {
+			return "base64.encode(_xr)"
+		}
+		return "_xr"
 	case rhsEnv:
 		expr := fmt.Sprintf("_env?.%s", s.param)
 		if s.hasEnvDef {

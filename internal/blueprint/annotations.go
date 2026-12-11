@@ -49,6 +49,14 @@ var reservedAnnotationKeys = map[string]bool{
 // duplicated source-level checks.
 func ReservedAnnotationKey(k string) bool { return reservedAnnotationKeys[k] }
 
+// CheckAnnotationKey validates one annotation key against the Kubernetes
+// qualified-name rules (an optional DNS-subdomain prefix + '/' + name).
+// Control characters are the caller's job (checkScalar) so this function's
+// errors can talk about shape alone.
+func CheckAnnotationKey(k string) error {
+	return checkAnnotationKey(k)
+}
+
 // checkAnnotationKey validates one annotation key against the Kubernetes
 // qualified-name rules (an optional DNS-subdomain prefix + '/' + name).
 // Control characters are the caller's job (checkScalar) so this function's
@@ -172,6 +180,9 @@ func (b *Blueprint) validateResourceAnnotations(r Resource) error {
 			ref, err := ParseFrom(f.From)
 			if err != nil {
 				return fmt.Errorf("resource %q %s: %w", r.Name, label, err)
+			}
+			if ref.IsCompositeMetadataName() {
+				continue
 			}
 			if ref.Resource != "" {
 				if ref.IsMetadataName() {

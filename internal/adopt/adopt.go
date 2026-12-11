@@ -1262,49 +1262,50 @@ func parseParameter(pName string, pObj map[string]any, isRequired bool, report *
 }
 
 var (
-	reGoTemplateComment  = regexp.MustCompile(`(?s)\{\{-?\s*/\*.*?\*/\s*-?\}\}`)
-	reDefine             = regexp.MustCompile(`(?s)\{\{-?\s*define\s+"([^"]+)"\s*-?\}\}(.*?)\{\{-?\s*end\s*-?\}\}`)
-	reParamVar           = regexp.MustCompile(`\{\{-?\s*\(?\s*(?:default\s+(?P<preDefault>\([^)]+\)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|` + "`[^`]*`" + `|[^\s)|}]+)\s+)?\(?\s*(?:(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.(?P<dotParam>[a-zA-Z0-9_.-]+?)|index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["'](?P<idxParam>[a-zA-Z0-9_.-]+?)["'])\s*\)?(?:\s*\|\s*default\s+(?P<postDefault>\([^)]+\)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|` + "`[^`]*`" + `|[^\s)|}]+))?(?:\s*\|\s*b64enc)?(?:\s*\|\s*quote)?\s*\)?(?:\s*\|\s*b64enc)?(?:\s*\|\s*quote)?\s*-?\}\}`)
-	reDefaultExprRaw     = regexp.MustCompile(`(?:^|[\s(|])default\s+(\([^)]+\)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|` + "`[^`]*`" + `|[^\s)|}]+)`)
-	reEvidenceIndexSpec  = regexp.MustCompile(`\(?\s*index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']`)
-	reEnvVar             = regexp.MustCompile(`\{\{-?\s*\(?\s*(?:(?:default\s+(?:["'][^"']*["']|\S+)\s+)?\(?\s*(?:\$env\.([a-zA-Z0-9_.-]+?)|\(index\s+\$env\s+["']([a-zA-Z0-9_.-]+?)["']\)|index\s+\$env\s+["']([a-zA-Z0-9_.-]+?)["'])\s*\)?|ternary\s+(?:\$env\.([a-zA-Z0-9_.-]+?)|\(?\s*index\s+\$env\s+["']([a-zA-Z0-9_.-]+?)["']\s*\)?)\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?)\s*\)?(?:\s*\|\s*(?:b64enc|quote))*\s*\)?(?:\s*\|\s*(?:b64enc|quote))*\s*-?\}\}`)
-	reObservedStatus     = regexp.MustCompile(`\{\{-?\s*\(?\s*(?:\(index\s+(?:\$?[.]?observed(?:\.resources)?|\$observed)\s+["'\x60]([^"'\x60]+)["'\x60]\)|(?:\$?[.]?observed(?:\.resources)?|\$observed)\.([a-zA-Z0-9_-]+)|\(+\s*getComposedResource\s+(?:(?:\([^)]+\)|[^\s"'\x60\)]+)\s+["'\x60]([^"'\x60]+)["'\x60]|["'\x60]([^"'\x60]+)["'\x60]\s+(?:\([^)]+\)|[^\s"'\x60\)]+))\s*\)+)(?:\.resource)?\.(status(?:\.atProvider)?|metadata)\.([a-zA-Z0-9_.-]+?)\s*\)?(?:\s*\|\s*b64enc)?(?:\s*\|\s*quote)?\s*\)?(?:\s*\|\s*b64enc)?(?:\s*\|\s*quote)?\s*-?\}\}`)
-	reXRResourceRef      = regexp.MustCompile(`(?:\{\{-?\s*(?:\$xr|\$?[.]observed\.composite\.resource\.metadata\.name)\s*-?\}\}-([a-zA-Z0-9_-]+)|\{\{-?\s*\(?\s*printf\s+["']%s[-_]([a-zA-Z0-9_-]+)["']\s+\(?\s*(?:\$xr|\$?[.]observed\.composite\.resource\.metadata\.name)\s*\)?\s*\)?(?:\s*\|\s*(?:quote|b64enc))*\s*-?\}\}|\{\{-?\s*\(?\s*printf\s+["']%s[-_]%s["']\s+\(?\s*(?:\$xr|\$?[.]observed\.composite\.resource\.metadata\.name)\s*\)?\s+["']([a-zA-Z0-9_-]+)["']\s*\)?(?:\s*\|\s*(?:quote|b64enc))*\s*-?\}\}|\{\{-?\s*\(?\s*printf\s+["']%s[-_]%s["']\s+["']([a-zA-Z0-9_-]+)["']\s+\(?\s*(?:\$xr|\$?[.]observed\.composite\.resource\.metadata\.name)\s*\)?\s*\)?(?:\s*\|\s*(?:quote|b64enc))*\s*-?\}\})`)
-	reWhenIfSimple       = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:(?:and\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)|or\s+\(\s*not\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)\s*\))\s+)?\(?(?:(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.([a-zA-Z0-9_.-]+)|\(?\s*index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?)\)*\s*-?\}\}`)
-	reWhenIfBoolEq       = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:(?:and\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)|or\s+\(\s*not\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)\s*\))\s+)?\(?eq\s+(?:\(?\s*(?:default\s+false\s+)?(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.([a-zA-Z0-9_.-]+)\s*\)?|\(?\s*(?:default\s+false\s+)?index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?)\s+true\)*\s*-?\}\}`)
-	reWhenIfBoolEqRev    = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:(?:and\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)|or\s+\(\s*not\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)\s*\))\s+)?\(?eq\s+true\s+(?:\(?\s*(?:default\s+false\s+)?(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.([a-zA-Z0-9_.-]+)\s*\)?|\(?\s*(?:default\s+false\s+)?index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?)\)*\s*-?\}\}`)
-	reWhenIfBoolNe       = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:(?:and\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)|or\s+\(\s*not\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)\s*\))\s+)?\(?ne\s+(?:\(?\s*(?:default\s+false\s+)?(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.([a-zA-Z0-9_.-]+)\s*\)?|\(?\s*(?:default\s+false\s+)?index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?)\s+false\)*\s*-?\}\}`)
-	reWhenIfBoolNeRev    = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:(?:and\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)|or\s+\(\s*not\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)\s*\))\s+)?\(?ne\s+false\s+(?:\(?\s*(?:default\s+false\s+)?(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.([a-zA-Z0-9_.-]+)\s*\)?|\(?\s*(?:default\s+false\s+)?index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?)\)*\s*-?\}\}`)
-	reWhenIfDefault      = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:(?:and\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)|or\s+\(\s*not\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)\s*\))\s+)?\(?default\s+false\s+(?:\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.([a-zA-Z0-9_.-]+)\s*\)?|\(?\s*index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?)\)*\s*-?\}\}`)
-	reWhenIfEq           = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:(?:and\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)|or\s+\(\s*not\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)\s*\))\s+)?\(?eq\s+(?:(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.([a-zA-Z0-9_.-]+)\s*\)?)|(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?))\s+["']([^"']*)["']\)*\s*-?\}\}`)
-	reWhenIfNe           = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:(?:and\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)|or\s+\(\s*not\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)\s*\))\s+)?\(?ne\s+(?:(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.([a-zA-Z0-9_.-]+)\s*\)?)|(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?))\s+["']([^"']*)["']\)*\s*-?\}\}`)
-	reWhenIfEqRev        = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:(?:and\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)|or\s+\(\s*not\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)\s*\))\s+)?\(?eq\s+["']([^"']*)["']\s+(?:(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.([a-zA-Z0-9_.-]+)\s*\)?)|(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?))\)*\s*-?\}\}`)
-	reWhenIfNeRev        = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:(?:and\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)|or\s+\(\s*not\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)\s*\))\s+)?\(?ne\s+["']([^"']*)["']\s+(?:(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.([a-zA-Z0-9_.-]+)\s*\)?)|(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?))\)*\s*-?\}\}`)
-	reWhenIfEnvSimple    = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:and\s+\(hasKey\s+\$env\s+["'][^"']+["']\)\s+)?\(?(?:\$env\.([a-zA-Z0-9_.-]+)|(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?\(?\s*index\s+\(?\s*\$env\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?\s*\)?)|(?:\(?\s*ternary\s+(?:\$env\.([a-zA-Z0-9_.-]+)|\(?\s*index\s+\(?\s*\$env\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?)\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?\s*\)?))\)*\s*-?\}\}`)
-	reWhenIfEnvEq        = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:and\s+\(hasKey\s+\$env\s+["'][^"']+["']\)\s+)?(?:\(?eq\s+\$env\.([a-zA-Z0-9_.-]+)\s+["']?([^"']*?)["']?\)?|\(?eq\s+(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?\(?\s*index\s+\$env\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?\s*\)?)\s+["']?([^"']*?)["']?\)?|\(?eq\s+(?:\(?\s*ternary\s+\$env\.([a-zA-Z0-9_.-]+)\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?\s*\)?)\s+["']?([^"']*?)["']?\)?|\(?eq\s+(?:\(?\s*ternary\s+\(?\s*index\s+\(?\s*\$env\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?\s*\)?)\s+["']?([^"']*?)["']?\)?)\)*\s*-?\}\}`)
-	reWhenIfEnvNe        = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:or\s+\(not\s+\(hasKey\s+\$env\s+["'][^"']+["']\)\)\s+)?(?:\(?ne\s+\$env\.([a-zA-Z0-9_.-]+)\s+["']?([^"']*?)["']?\)?|\(?ne\s+(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?\(?\s*index\s+\$env\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?\s*\)?)\s+["']?([^"']*?)["']?\)?|\(?ne\s+(?:\(?\s*ternary\s+\$env\.([a-zA-Z0-9_.-]+)\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?\s*\)?)\s+["']?([^"']*?)["']?\)?|\(?ne\s+(?:\(?\s*ternary\s+\(?\s*index\s+\(?\s*\$env\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?\s*\)?)\s+["']?([^"']*?)["']?\)?)\)*\s*-?\}\}`)
-	reWhenIfEnvEqRev     = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:and\s+\(hasKey\s+\$env\s+["'][^"']+["']\)\s+)?(?:\(?eq\s+["']?([^"']*?)["']?\s+\$env\.([a-zA-Z0-9_.-]+)\)?|\(?eq\s+["']?([^"']*?)["']?\s+(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?\(?\s*index\s+\$env\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?\s*\)?)\)?|\(?eq\s+["']?([^"']*?)["']?\s+(?:\(?\s*ternary\s+\$env\.([a-zA-Z0-9_.-]+)\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?\s*\)?)\)?|\(?eq\s+["']?([^"']*?)["']?\s+(?:\(?\s*ternary\s+\(?\s*index\s+\(?\s*\$env\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?\s*\)?)\)?)\)*\s*-?\}\}`)
-	reWhenIfEnvNeRev     = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:or\s+\(not\s+\(hasKey\s+\$env\s+["'][^"']+["']\)\)\s+)?(?:\(?ne\s+["']?([^"']*?)["']?\s+\$env\.([a-zA-Z0-9_.-]+)\)?|\(?ne\s+["']?([^"']*?)["']?\s+(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?\(?\s*index\s+\$env\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?\s*\)?)\)?|\(?ne\s+["']?([^"']*?)["']?\s+(?:\(?\s*ternary\s+\$env\.([a-zA-Z0-9_.-]+)\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?\s*\)?)\)?|\(?ne\s+["']?([^"']*?)["']?\s+(?:\(?\s*ternary\s+\(?\s*index\s+\(?\s*\$env\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?\s*\)?)\)?)\)*\s*-?\}\}`)
-	reForEachLoop        = regexp.MustCompile(`\{\{-?\s*range\s+\$i\s*:=\s*until\s+\(int\s*(?:\(?\s*default\s+(?:["'][^"']*["']|\S+)\s+)?(?:\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.([a-zA-Z0-9_.-]+)\s*\)?|\(?\s*index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?)\s*(?:\|\s*default\s+(?:["'][^"']*["']|\S+)\s*)?\)?\s*\)\s*-?\}\}`)
-	reForEachDefault     = regexp.MustCompile(`(?:default\s+(?:["']([^"']*)["']|([^\s)]+))|\|\s*default\s+(?:["']([^"']*)["']|([^\s)]+))|ternary\s+(?:\$env\.[a-zA-Z0-9_.-]+|\(?\s*index\s+[^)]+\))\s+(?:["']([^"']*)["']|([^\s)]+))\s+\(?\s*hasKey)`)
-	reForEachEnvLoop     = regexp.MustCompile(`\{\{-?\s*range\s+\$i\s*:=\s*until\s+\(int\s*(?:(?:\(?\s*default\s+(?:["'][^"']*["']|\S+)\s+)?(?:\(?\s*\$env\.([a-zA-Z0-9_.-]+)\s*\)?|\(?\s*index\s+\(?\s*\$env\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?)\s*(?:\|\s*default\s+(?:["'][^"']*["']|\S+)\s*)?|\(?\s*ternary\s+(?:\$env\.([a-zA-Z0-9_.-]+)|\(?\s*index\s+\(?\s*\$env\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?)\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?)\s*\)*\s*-?\}\}`)
-	reForEachStatusLoop  = regexp.MustCompile(`\{\{-?\s*range\s+\$i\s*:=\s*until\s+\(int\s*(?:\(?\s*default\s+(?:["'][^"']*["']|\S+)\s+)?(?:\(*\s*index\s+\$?[.]?observed\.resources\s+["'\x60]([^"'\x60]+)["'\x60]\s*\)(?:\.resource)?\.status\.([a-zA-Z0-9_.-]+)|\(*\s*\$?[.]?observed\.resources\.([a-zA-Z0-9_-]+)(?:\.resource)?\.status\.([a-zA-Z0-9_.-]+)|\(*\s*\(+\s*getComposedResource\s+(?:(?:\([^)]+\)|[^\s"'\x60\)]+)\s+["'\x60]([^"'\x60]+)["'\x60]|["'\x60]([^"'\x60]+)["'\x60]\s+(?:\([^)]+\)|[^\s"'\x60\)]+))(?:\s*\))+\s*(?:\.resource)?\.status\.([a-zA-Z0-9_.-]+))\s*(?:\|\s*default\s+(?:["'][^"']*["']|\S+)\s*)?(?:\s*\))*\s*\)\s*-?\}\}`)
-	reMustacheExpr       = regexp.MustCompile(`(?s)\{\{.*?\}\}`)
-	reTemplateInclude    = regexp.MustCompile(`^\{\{-?\s*include\s+["']([^"']+)["'](?:\s+[^}]*)?-?\}\}$`)
-	reDocSeparator       = regexp.MustCompile(`(?m)^---\s*$`)
-	reSetResourceNameAnn = regexp.MustCompile(`setResourceNameAnnotation\s+(?:\(printf\s+["']([^"']+)["']|["']([^"']+)["'])`)
-	reChunkResNameAnn    = regexp.MustCompile(`["']?(?:crossplane\.io|gotemplating\.fn\.crossplane\.io)/composition-resource-name["']?\s*:\s*["']?([a-zA-Z0-9._-]+)["']?`)
-	reChunkKind          = regexp.MustCompile(`(?m)^\s*kind:\s*["']?([a-zA-Z0-9]+)["']?`)
-	reChunkName          = regexp.MustCompile(`(?m)^\s*name:\s*["']?([a-zA-Z0-9._-]+)["']?`)
-	rePrintfFormat       = regexp.MustCompile(`printf\s+["']([^"']+)["']`)
-	reXRNameSuffix       = regexp.MustCompile(`\{\{-?\s*(?:\$xr|\$?[.]observed\.composite\.resource\.metadata\.name)\s*-?\}\}-([a-zA-Z0-9_-]+)`)
-	srcCommentRE         = regexp.MustCompile(`(?m)^# Source:\s*([^\s]+)`)
-	dnsSubdomainRE       = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
-	paramNameRE          = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9]*$`)
-	pluralRE             = regexp.MustCompile(`^[a-z][a-z0-9]*$`)
-	dnsInvalidRE         = regexp.MustCompile(`[^a-z0-9-]+`)
-	reBracketQuoted      = regexp.MustCompile(`\[\s*['"](.*?)['"]\s*\]`)
-	yamlKeywords         = map[string]bool{
+	reGoTemplateComment     = regexp.MustCompile(`(?s)\{\{-?\s*/\*.*?\*/\s*-?\}\}`)
+	reDefine                = regexp.MustCompile(`(?s)\{\{-?\s*define\s+"([^"]+)"\s*-?\}\}(.*?)\{\{-?\s*end\s*-?\}\}`)
+	reParamVar              = regexp.MustCompile(`\{\{-?\s*\(?\s*(?:default\s+(?P<preDefault>\([^)]+\)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|` + "`[^`]*`" + `|[^\s)|}]+)\s+)?\(?\s*(?:(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.(?P<dotParam>[a-zA-Z0-9_.-]+?)|index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["'](?P<idxParam>[a-zA-Z0-9_.-]+?)["'])\s*\)?(?:\s*\|\s*default\s+(?P<postDefault>\([^)]+\)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|` + "`[^`]*`" + `|[^\s)|}]+))?(?:\s*\|\s*b64enc)?(?:\s*\|\s*quote)?\s*\)?(?:\s*\|\s*b64enc)?(?:\s*\|\s*quote)?\s*-?\}\}`)
+	reDefaultExprRaw        = regexp.MustCompile(`(?:^|[\s(|])default\s+(\([^)]+\)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|` + "`[^`]*`" + `|[^\s)|}]+)`)
+	reEvidenceIndexSpec     = regexp.MustCompile(`\(?\s*index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']`)
+	reEnvVar                = regexp.MustCompile(`\{\{-?\s*\(?\s*(?:(?:default\s+(?:["'][^"']*["']|\S+)\s+)?\(?\s*(?:\$env\.([a-zA-Z0-9_.-]+?)|\(index\s+\$env\s+["']([a-zA-Z0-9_.-]+?)["']\)|index\s+\$env\s+["']([a-zA-Z0-9_.-]+?)["'])\s*\)?|ternary\s+(?:\$env\.([a-zA-Z0-9_.-]+?)|\(?\s*index\s+\$env\s+["']([a-zA-Z0-9_.-]+?)["']\s*\)?)\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?)\s*\)?(?:\s*\|\s*(?:b64enc|quote))*\s*\)?(?:\s*\|\s*(?:b64enc|quote))*\s*-?\}\}`)
+	reCompositeMetadataName = regexp.MustCompile(`^\{\{-?\s*\(?\s*(?:\$xr|\$?\.observed\.composite\.resource\.metadata\.name)\s*\)?(?:\s*\|\s*(?:b64enc|quote))*\s*-?\}\}$`)
+	reObservedStatus        = regexp.MustCompile(`\{\{-?\s*\(?\s*(?:\(index\s+(?:\$?[.]?observed(?:\.resources)?|\$observed)\s+["'\x60]([^"'\x60]+)["'\x60]\)|(?:\$?[.]?observed(?:\.resources)?|\$observed)\.([a-zA-Z0-9_-]+)|\(+\s*getComposedResource\s+(?:(?:\([^)]+\)|[^\s"'\x60\)]+)\s+["'\x60]([^"'\x60]+)["'\x60]|["'\x60]([^"'\x60]+)["'\x60]\s+(?:\([^)]+\)|[^\s"'\x60\)]+))\s*\)+)(?:\.resource)?\.(status(?:\.atProvider)?|metadata)\.([a-zA-Z0-9_.-]+?)\s*\)?(?:\s*\|\s*b64enc)?(?:\s*\|\s*quote)?\s*\)?(?:\s*\|\s*b64enc)?(?:\s*\|\s*quote)?\s*-?\}\}`)
+	reXRResourceRef         = regexp.MustCompile(`(?:\{\{-?\s*(?:\$xr|\$?[.]observed\.composite\.resource\.metadata\.name)\s*-?\}\}-([a-zA-Z0-9_-]+)|\{\{-?\s*\(?\s*printf\s+["']%s[-_]([a-zA-Z0-9_-]+)["']\s+\(?\s*(?:\$xr|\$?[.]observed\.composite\.resource\.metadata\.name)\s*\)?\s*\)?(?:\s*\|\s*(?:quote|b64enc))*\s*-?\}\}|\{\{-?\s*\(?\s*printf\s+["']%s[-_]%s["']\s+\(?\s*(?:\$xr|\$?[.]observed\.composite\.resource\.metadata\.name)\s*\)?\s+["']([a-zA-Z0-9_-]+)["']\s*\)?(?:\s*\|\s*(?:quote|b64enc))*\s*-?\}\}|\{\{-?\s*\(?\s*printf\s+["']%s[-_]%s["']\s+["']([a-zA-Z0-9_-]+)["']\s+\(?\s*(?:\$xr|\$?[.]observed\.composite\.resource\.metadata\.name)\s*\)?\s*\)?(?:\s*\|\s*(?:quote|b64enc))*\s*-?\}\})`)
+	reWhenIfSimple          = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:(?:and\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)|or\s+\(\s*not\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)\s*\))\s+)?\(?(?:(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.([a-zA-Z0-9_.-]+)|\(?\s*index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?)\)*\s*-?\}\}`)
+	reWhenIfBoolEq          = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:(?:and\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)|or\s+\(\s*not\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)\s*\))\s+)?\(?eq\s+(?:\(?\s*(?:default\s+false\s+)?(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.([a-zA-Z0-9_.-]+)\s*\)?|\(?\s*(?:default\s+false\s+)?index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?)\s+true\)*\s*-?\}\}`)
+	reWhenIfBoolEqRev       = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:(?:and\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)|or\s+\(\s*not\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)\s*\))\s+)?\(?eq\s+true\s+(?:\(?\s*(?:default\s+false\s+)?(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.([a-zA-Z0-9_.-]+)\s*\)?|\(?\s*(?:default\s+false\s+)?index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?)\)*\s*-?\}\}`)
+	reWhenIfBoolNe          = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:(?:and\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)|or\s+\(\s*not\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)\s*\))\s+)?\(?ne\s+(?:\(?\s*(?:default\s+false\s+)?(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.([a-zA-Z0-9_.-]+)\s*\)?|\(?\s*(?:default\s+false\s+)?index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?)\s+false\)*\s*-?\}\}`)
+	reWhenIfBoolNeRev       = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:(?:and\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)|or\s+\(\s*not\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)\s*\))\s+)?\(?ne\s+false\s+(?:\(?\s*(?:default\s+false\s+)?(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.([a-zA-Z0-9_.-]+)\s*\)?|\(?\s*(?:default\s+false\s+)?index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?)\)*\s*-?\}\}`)
+	reWhenIfDefault         = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:(?:and\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)|or\s+\(\s*not\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)\s*\))\s+)?\(?default\s+false\s+(?:\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.([a-zA-Z0-9_.-]+)\s*\)?|\(?\s*index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?)\)*\s*-?\}\}`)
+	reWhenIfEq              = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:(?:and\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)|or\s+\(\s*not\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)\s*\))\s+)?\(?eq\s+(?:(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.([a-zA-Z0-9_.-]+)\s*\)?)|(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?))\s+["']([^"']*)["']\)*\s*-?\}\}`)
+	reWhenIfNe              = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:(?:and\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)|or\s+\(\s*not\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)\s*\))\s+)?\(?ne\s+(?:(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.([a-zA-Z0-9_.-]+)\s*\)?)|(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?))\s+["']([^"']*)["']\)*\s*-?\}\}`)
+	reWhenIfEqRev           = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:(?:and\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)|or\s+\(\s*not\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)\s*\))\s+)?\(?eq\s+["']([^"']*)["']\s+(?:(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.([a-zA-Z0-9_.-]+)\s*\)?)|(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?))\)*\s*-?\}\}`)
+	reWhenIfNeRev           = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:(?:and\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)|or\s+\(\s*not\s+\(\s*hasKey\s+(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s+["'][^"']+["']\s*\)\s*\))\s+)?\(?ne\s+["']([^"']*)["']\s+(?:(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.([a-zA-Z0-9_.-]+)\s*\)?)|(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?))\)*\s*-?\}\}`)
+	reWhenIfEnvSimple       = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:and\s+\(hasKey\s+\$env\s+["'][^"']+["']\)\s+)?\(?(?:\$env\.([a-zA-Z0-9_.-]+)|(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?\(?\s*index\s+\(?\s*\$env\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?\s*\)?)|(?:\(?\s*ternary\s+(?:\$env\.([a-zA-Z0-9_.-]+)|\(?\s*index\s+\(?\s*\$env\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?)\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?\s*\)?))\)*\s*-?\}\}`)
+	reWhenIfEnvEq           = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:and\s+\(hasKey\s+\$env\s+["'][^"']+["']\)\s+)?(?:\(?eq\s+\$env\.([a-zA-Z0-9_.-]+)\s+["']?([^"']*?)["']?\)?|\(?eq\s+(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?\(?\s*index\s+\$env\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?\s*\)?)\s+["']?([^"']*?)["']?\)?|\(?eq\s+(?:\(?\s*ternary\s+\$env\.([a-zA-Z0-9_.-]+)\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?\s*\)?)\s+["']?([^"']*?)["']?\)?|\(?eq\s+(?:\(?\s*ternary\s+\(?\s*index\s+\(?\s*\$env\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?\s*\)?)\s+["']?([^"']*?)["']?\)?)\)*\s*-?\}\}`)
+	reWhenIfEnvNe           = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:or\s+\(not\s+\(hasKey\s+\$env\s+["'][^"']+["']\)\)\s+)?(?:\(?ne\s+\$env\.([a-zA-Z0-9_.-]+)\s+["']?([^"']*?)["']?\)?|\(?ne\s+(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?\(?\s*index\s+\$env\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?\s*\)?)\s+["']?([^"']*?)["']?\)?|\(?ne\s+(?:\(?\s*ternary\s+\$env\.([a-zA-Z0-9_.-]+)\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?\s*\)?)\s+["']?([^"']*?)["']?\)?|\(?ne\s+(?:\(?\s*ternary\s+\(?\s*index\s+\(?\s*\$env\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?\s*\)?)\s+["']?([^"']*?)["']?\)?)\)*\s*-?\}\}`)
+	reWhenIfEnvEqRev        = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:and\s+\(hasKey\s+\$env\s+["'][^"']+["']\)\s+)?(?:\(?eq\s+["']?([^"']*?)["']?\s+\$env\.([a-zA-Z0-9_.-]+)\)?|\(?eq\s+["']?([^"']*?)["']?\s+(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?\(?\s*index\s+\$env\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?\s*\)?)\)?|\(?eq\s+["']?([^"']*?)["']?\s+(?:\(?\s*ternary\s+\$env\.([a-zA-Z0-9_.-]+)\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?\s*\)?)\)?|\(?eq\s+["']?([^"']*?)["']?\s+(?:\(?\s*ternary\s+\(?\s*index\s+\(?\s*\$env\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?\s*\)?)\)?)\)*\s*-?\}\}`)
+	reWhenIfEnvNeRev        = regexp.MustCompile(`\{\{-?\s*if\s+\(?(?:or\s+\(not\s+\(hasKey\s+\$env\s+["'][^"']+["']\)\)\s+)?(?:\(?ne\s+["']?([^"']*?)["']?\s+\$env\.([a-zA-Z0-9_.-]+)\)?|\(?ne\s+["']?([^"']*?)["']?\s+(?:\(?\s*(?:default\s+(?:["'][^"']*["']|\S+)\s+)?\(?\s*index\s+\$env\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?\s*\)?)\)?|\(?ne\s+["']?([^"']*?)["']?\s+(?:\(?\s*ternary\s+\$env\.([a-zA-Z0-9_.-]+)\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?\s*\)?)\)?|\(?ne\s+["']?([^"']*?)["']?\s+(?:\(?\s*ternary\s+\(?\s*index\s+\(?\s*\$env\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?\s*\)?)\)?)\)*\s*-?\}\}`)
+	reForEachLoop           = regexp.MustCompile(`\{\{-?\s*range\s+\$i\s*:=\s*until\s+\(int\s*(?:\(?\s*default\s+(?:["'][^"']*["']|\S+)\s+)?(?:\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\.([a-zA-Z0-9_.-]+)\s*\)?|\(?\s*index\s+\(?\s*(?:\$spec|\$?[.]spec|\$?[.]observed\.composite\.resource\.spec)\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?)\s*(?:\|\s*default\s+(?:["'][^"']*["']|\S+)\s*)?\)?\s*\)\s*-?\}\}`)
+	reForEachDefault        = regexp.MustCompile(`(?:default\s+(?:["']([^"']*)["']|([^\s)]+))|\|\s*default\s+(?:["']([^"']*)["']|([^\s)]+))|ternary\s+(?:\$env\.[a-zA-Z0-9_.-]+|\(?\s*index\s+[^)]+\))\s+(?:["']([^"']*)["']|([^\s)]+))\s+\(?\s*hasKey)`)
+	reForEachEnvLoop        = regexp.MustCompile(`\{\{-?\s*range\s+\$i\s*:=\s*until\s+\(int\s*(?:(?:\(?\s*default\s+(?:["'][^"']*["']|\S+)\s+)?(?:\(?\s*\$env\.([a-zA-Z0-9_.-]+)\s*\)?|\(?\s*index\s+\(?\s*\$env\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?)\s*(?:\|\s*default\s+(?:["'][^"']*["']|\S+)\s*)?|\(?\s*ternary\s+(?:\$env\.([a-zA-Z0-9_.-]+)|\(?\s*index\s+\(?\s*\$env\s*\)?\s+["']([a-zA-Z0-9_.-]+)["']\s*\)?)\s+(?:["'][^"']*["']|\S+)\s+\(?\s*hasKey\s+\$env\s+["'][^"']+["']\s*\)?)\s*\)*\s*-?\}\}`)
+	reForEachStatusLoop     = regexp.MustCompile(`\{\{-?\s*range\s+\$i\s*:=\s*until\s+\(int\s*(?:\(?\s*default\s+(?:["'][^"']*["']|\S+)\s+)?(?:\(*\s*index\s+\$?[.]?observed\.resources\s+["'\x60]([^"'\x60]+)["'\x60]\s*\)(?:\.resource)?\.status\.([a-zA-Z0-9_.-]+)|\(*\s*\$?[.]?observed\.resources\.([a-zA-Z0-9_-]+)(?:\.resource)?\.status\.([a-zA-Z0-9_.-]+)|\(*\s*\(+\s*getComposedResource\s+(?:(?:\([^)]+\)|[^\s"'\x60\)]+)\s+["'\x60]([^"'\x60]+)["'\x60]|["'\x60]([^"'\x60]+)["'\x60]\s+(?:\([^)]+\)|[^\s"'\x60\)]+))(?:\s*\))+\s*(?:\.resource)?\.status\.([a-zA-Z0-9_.-]+))\s*(?:\|\s*default\s+(?:["'][^"']*["']|\S+)\s*)?(?:\s*\))*\s*\)\s*-?\}\}`)
+	reMustacheExpr          = regexp.MustCompile(`(?s)\{\{.*?\}\}`)
+	reTemplateInclude       = regexp.MustCompile(`^\{\{-?\s*include\s+["']([^"']+)["'](?:\s+[^}]*)?-?\}\}$`)
+	reDocSeparator          = regexp.MustCompile(`(?m)^---\s*$`)
+	reSetResourceNameAnn    = regexp.MustCompile(`setResourceNameAnnotation\s+(?:\(printf\s+["']([^"']+)["']|["']([^"']+)["'])`)
+	reChunkResNameAnn       = regexp.MustCompile(`["']?(?:crossplane\.io|gotemplating\.fn\.crossplane\.io)/composition-resource-name["']?\s*:\s*["']?([a-zA-Z0-9._-]+)["']?`)
+	reChunkKind             = regexp.MustCompile(`(?m)^\s*kind:\s*["']?([a-zA-Z0-9]+)["']?`)
+	reChunkName             = regexp.MustCompile(`(?m)^\s*name:\s*["']?([a-zA-Z0-9._-]+)["']?`)
+	rePrintfFormat          = regexp.MustCompile(`printf\s+["']([^"']+)["']`)
+	reXRNameSuffix          = regexp.MustCompile(`\{\{-?\s*(?:\$xr|\$?[.]observed\.composite\.resource\.metadata\.name)\s*-?\}\}-([a-zA-Z0-9_-]+)`)
+	srcCommentRE            = regexp.MustCompile(`(?m)^# Source:\s*([^\s]+)`)
+	dnsSubdomainRE          = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+	paramNameRE             = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9]*$`)
+	pluralRE                = regexp.MustCompile(`^[a-z][a-z0-9]*$`)
+	dnsInvalidRE            = regexp.MustCompile(`[^a-z0-9-]+`)
+	reBracketQuoted         = regexp.MustCompile(`\[\s*['"](.*?)['"]\s*\]`)
+	yamlKeywords            = map[string]bool{
 		"true": true, "false": true, "null": true,
 	}
 	yamlEnvelopeKeywords = map[string]bool{
@@ -1403,8 +1404,15 @@ func matchEnvVar(s string) string {
 	return ""
 }
 
+func matchCompositeMetadataName(s string) bool {
+	return reCompositeMetadataName.MatchString(strings.TrimSpace(s))
+}
+
 func matchObservedStatus(s string) (srcRes, targetKind, targetField string, ok bool) {
 	trimmed := strings.TrimSpace(s)
+	if matchCompositeMetadataName(trimmed) {
+		return "", "", "", false
+	}
 	m := reObservedStatus.FindStringSubmatch(trimmed)
 	if len(m) < 7 || m[0] != trimmed {
 		return "", "", "", false
@@ -3613,6 +3621,10 @@ func normalizeLoopedMetadataName(res *blueprint.Resource, nameMapping map[string
 			return
 		}
 		wrapped := "{{ " + arg + " }}"
+		if matchCompositeMetadataName(wrapped) {
+			res.Fields["metadata.name"] = blueprint.Field{From: blueprint.CompositeMetadataNameRef}
+			return
+		}
 		if pName, rawDef, hasDef := matchParamVarWithDefault(wrapped); pName != "" && isValidParamIdentifier(pName) {
 			res.Fields["metadata.name"] = blueprint.Field{From: "params." + pName}
 			recordParamWireDefault(tracker, pName, fmt.Sprintf("resource.%s.fields.metadata.name", res.Name), rawDef, hasDef)
@@ -3905,6 +3917,7 @@ func applyPatch(pRaw any, patchPath string, res *blueprint.Resource, bp *bluepri
 
 	if pType == "FromCompositeFieldPath" || pType == "" {
 		var isParamPatch bool
+		var isCompositeMetadataName bool
 		var paramName string
 		if strings.HasPrefix(fromPath, "spec.parameters.") {
 			paramName = strings.TrimPrefix(fromPath, "spec.parameters.")
@@ -3912,50 +3925,60 @@ func applyPatch(pRaw any, patchPath string, res *blueprint.Resource, bp *bluepri
 		} else if strings.HasPrefix(fromPath, "spec.") {
 			paramName = strings.TrimPrefix(fromPath, "spec.")
 			isParamPatch = true
+		} else if fromPath == "metadata.name" {
+			isCompositeMetadataName = true
+		}
+
+		wireFieldForTarget := func(targetField string, isEnvelope bool) (blueprint.Field, bool) {
+			if isCompositeMetadataName {
+				if !isEnvelope && isAdoptMapFieldWithSchema(targetField, knownFields) {
+					report.Record(patchPath, fmt.Sprintf("unsupported toFieldPath %q in patch", toPath))
+					return blueprint.Field{}, false
+				}
+				return blueprint.Field{From: blueprint.CompositeMetadataNameRef}, true
+			}
+			if isParamPatch && !isReservedCompositeField(paramName) && isWholeObjectParamForResource(bp, paramName, targetField, res, func() map[string]*schema.Node {
+				if isEnvelope {
+					return nil
+				}
+				return knownFields
+			}()) {
+				report.Record(patchPath,
+					fmt.Sprintf("unsupported whole-object parameter wire from %q to %q; wire individual object members instead", fromPath, toPath))
+				return blueprint.Field{}, false
+			}
+			if isParamPatch && paramName != "" && !isReservedCompositeField(paramName) && isValidParamIdentifier(paramName) {
+				if !isEnvelope && isAdoptMapFieldWithSchema(targetField, knownFields) {
+					ensureParamDeclaredTyped(bp, paramName, "object")
+				} else {
+					ensureParamDeclared(bp, paramName)
+				}
+				return blueprint.Field{From: "params." + paramName}, true
+			}
+			report.Record(patchPath, fmt.Sprintf("unsupported fromFieldPath %q in patch", fromPath))
+			return blueprint.Field{}, false
 		}
 
 		if strings.HasPrefix(toPath, "spec.forProvider.") {
 			targetField := strings.TrimPrefix(toPath, "spec.forProvider.")
 			targetField = normalizeMapFieldPathWithSchema(targetField, knownFields)
-			if isParamPatch && !isReservedCompositeField(paramName) && isWholeObjectParamForResource(bp, paramName, targetField, res, knownFields) {
-				report.Record(patchPath,
-					fmt.Sprintf("unsupported whole-object parameter wire from %q to %q; wire individual object members instead", fromPath, toPath))
-			} else if isParamPatch && paramName != "" && targetField != "" && !isReservedCompositeField(paramName) && isValidParamIdentifier(paramName) {
+			if targetField == "" {
+				report.Record(patchPath, fmt.Sprintf("unsupported toFieldPath %q in patch", toPath))
+			} else if wf, ok := wireFieldForTarget(targetField, false); ok {
 				if res.Fields == nil {
 					res.Fields = make(map[string]blueprint.Field)
 				}
-				res.Fields[targetField] = blueprint.Field{
-					From: "params." + paramName,
-				}
-				if isAdoptMapFieldWithSchema(targetField, knownFields) {
-					ensureParamDeclaredTyped(bp, paramName, "object")
-				} else {
-					ensureParamDeclared(bp, paramName)
-				}
-			} else {
-				report.Record(patchPath,
-					fmt.Sprintf("unsupported fromFieldPath %q in patch", fromPath))
+				res.Fields[targetField] = wf
 			}
 		} else if res.Provider != blueprint.NativeProvider && (toPath == "tags" || strings.HasPrefix(toPath, "tags.") || strings.HasPrefix(toPath, "tags[")) {
 			targetField := normalizeMapFieldPathWithSchema(toPath, knownFields)
-			if isParamPatch && !isReservedCompositeField(paramName) && isWholeObjectParamForResource(bp, paramName, targetField, res, knownFields) {
-				report.Record(patchPath,
-					fmt.Sprintf("unsupported whole-object parameter wire from %q to %q; wire individual object members instead", fromPath, toPath))
-			} else if isParamPatch && paramName != "" && targetField != "" && !isReservedCompositeField(paramName) && isValidParamIdentifier(paramName) {
+			if targetField == "" || (!isParamPatch && !isCompositeMetadataName) {
+				report.Record(patchPath, fmt.Sprintf("unsupported toFieldPath %q in patch", toPath))
+			} else if wf, ok := wireFieldForTarget(targetField, false); ok {
 				if res.Fields == nil {
 					res.Fields = make(map[string]blueprint.Field)
 				}
-				res.Fields[targetField] = blueprint.Field{
-					From: "params." + paramName,
-				}
-				if isAdoptMapFieldWithSchema(targetField, knownFields) {
-					ensureParamDeclaredTyped(bp, paramName, "object")
-				} else {
-					ensureParamDeclared(bp, paramName)
-				}
-			} else {
-				report.Record(patchPath,
-					fmt.Sprintf("unsupported toFieldPath %q in patch", toPath))
+				res.Fields[targetField] = wf
 			}
 		} else if strings.HasPrefix(toPath, "spec.initProvider.") || toPath == "spec.initProvider" {
 			report.Record(patchPath,
@@ -3963,45 +3986,24 @@ func applyPatch(pRaw any, patchPath string, res *blueprint.Resource, bp *bluepri
 		} else if strings.HasPrefix(toPath, "spec.") {
 			if res.Provider == blueprint.NativeProvider {
 				targetField := normalizeMapFieldPathWithSchema(toPath, knownFields)
-				if isParamPatch && !isReservedCompositeField(paramName) && isWholeObjectParamForResource(bp, paramName, targetField, res, knownFields) {
-					report.Record(patchPath,
-						fmt.Sprintf("unsupported whole-object parameter wire from %q to %q; wire individual object members instead", fromPath, toPath))
-				} else if isParamPatch && paramName != "" && targetField != "" && !isReservedCompositeField(paramName) && isValidParamIdentifier(paramName) {
+				if targetField == "" {
+					report.Record(patchPath, fmt.Sprintf("unsupported toFieldPath %q in patch", toPath))
+				} else if wf, ok := wireFieldForTarget(targetField, false); ok {
 					if res.Fields == nil {
 						res.Fields = make(map[string]blueprint.Field)
 					}
-					res.Fields[targetField] = blueprint.Field{
-						From: "params." + paramName,
-					}
-					if isAdoptMapFieldWithSchema(targetField, knownFields) {
-						ensureParamDeclaredTyped(bp, paramName, "object")
-					} else {
-						ensureParamDeclared(bp, paramName)
-					}
-				} else {
-					report.Record(patchPath,
-						fmt.Sprintf("unsupported fromFieldPath %q in patch", fromPath))
+					res.Fields[targetField] = wf
 				}
 			} else {
 				targetField := strings.TrimPrefix(toPath, "spec.")
 				targetField = normalizeMapFieldPath(targetField)
 				if !isValidEnvelopeKey(targetField) {
-					report.Record(patchPath,
-						fmt.Sprintf("unsupported toFieldPath %q in patch", toPath))
-				} else if isParamPatch && !isReservedCompositeField(paramName) && isWholeObjectParamForResource(bp, paramName, targetField, res, nil) {
-					report.Record(patchPath,
-						fmt.Sprintf("unsupported whole-object parameter wire from %q to %q; wire individual object members instead", fromPath, toPath))
-				} else if isParamPatch && paramName != "" && isValidParamIdentifier(paramName) {
+					report.Record(patchPath, fmt.Sprintf("unsupported toFieldPath %q in patch", toPath))
+				} else if wf, ok := wireFieldForTarget(targetField, true); ok {
 					if res.Envelope == nil {
 						res.Envelope = make(map[string]blueprint.Field)
 					}
-					res.Envelope[targetField] = blueprint.Field{
-						From: "params." + paramName,
-					}
-					ensureParamDeclared(bp, paramName)
-				} else {
-					report.Record(patchPath,
-						fmt.Sprintf("unsupported fromFieldPath %q in patch", fromPath))
+					res.Envelope[targetField] = wf
 				}
 			}
 		} else if strings.HasPrefix(toPath, "metadata.annotations.") || strings.HasPrefix(toPath, "metadata.annotations[") {
@@ -4010,10 +4012,18 @@ func applyPatch(pRaw any, patchPath string, res *blueprint.Resource, bp *bluepri
 				annKey = strings.TrimSuffix(strings.TrimPrefix(toPath, "metadata.annotations["), "]")
 				annKey = strings.Trim(annKey, `"'`)
 			}
-			if isParamPatch && !isReservedCompositeField(paramName) && isWholeObjectParamForResource(bp, paramName, annKey, res, nil) {
+			annDisallowed := annKey == "" || blueprint.ReservedAnnotationKey(annKey) || blueprint.CheckAnnotationKey(annKey) != nil
+			if annDisallowed {
+				report.Record(patchPath, fmt.Sprintf("unsupported toFieldPath %q in patch", toPath))
+			} else if isCompositeMetadataName {
+				if res.Annotations == nil {
+					res.Annotations = make(map[string]blueprint.Field)
+				}
+				res.Annotations[annKey] = blueprint.Field{From: blueprint.CompositeMetadataNameRef}
+			} else if isParamPatch && !isReservedCompositeField(paramName) && isWholeObjectParamForResource(bp, paramName, annKey, res, nil) {
 				report.Record(patchPath,
 					fmt.Sprintf("unsupported whole-object parameter wire from %q to %q; wire individual object members instead", fromPath, toPath))
-			} else if isParamPatch && paramName != "" && annKey != "" && isValidParamIdentifier(paramName) {
+			} else if isParamPatch && paramName != "" && isValidParamIdentifier(paramName) {
 				if res.Annotations == nil {
 					res.Annotations = make(map[string]blueprint.Field)
 				}
@@ -4022,8 +4032,7 @@ func applyPatch(pRaw any, patchPath string, res *blueprint.Resource, bp *bluepri
 				}
 				ensureParamDeclared(bp, paramName)
 			} else {
-				report.Record(patchPath,
-					fmt.Sprintf("unsupported toFieldPath %q in patch", toPath))
+				report.Record(patchPath, fmt.Sprintf("unsupported toFieldPath %q in patch", toPath))
 			}
 		} else if strings.HasPrefix(toPath, "metadata.") {
 			if res.Provider != blueprint.NativeProvider {
@@ -4031,46 +4040,24 @@ func applyPatch(pRaw any, patchPath string, res *blueprint.Resource, bp *bluepri
 					fmt.Sprintf("managed resource metadata field %q is not supported in blueprint", toPath))
 			} else {
 				targetField := normalizeMapFieldPathWithSchema(toPath, knownFields)
-				if isParamPatch && !isReservedCompositeField(paramName) && isWholeObjectParamForResource(bp, paramName, targetField, res, knownFields) {
-					report.Record(patchPath,
-						fmt.Sprintf("unsupported whole-object parameter wire from %q to %q; wire individual object members instead", fromPath, toPath))
-				} else if isParamPatch && paramName != "" && isValidParamIdentifier(paramName) {
+				if toPath == "metadata.annotations" || targetField == "" || (!isParamPatch && !isCompositeMetadataName) {
+					report.Record(patchPath, fmt.Sprintf("unsupported toFieldPath %q in patch", toPath))
+				} else if wf, ok := wireFieldForTarget(targetField, false); ok {
 					if res.Fields == nil {
 						res.Fields = make(map[string]blueprint.Field)
 					}
-					res.Fields[targetField] = blueprint.Field{
-						From: "params." + paramName,
-					}
-					if isAdoptMapFieldWithSchema(targetField, knownFields) {
-						ensureParamDeclaredTyped(bp, paramName, "object")
-					} else {
-						ensureParamDeclared(bp, paramName)
-					}
-				} else {
-					report.Record(patchPath,
-						fmt.Sprintf("unsupported toFieldPath %q in patch", toPath))
+					res.Fields[targetField] = wf
 				}
 			}
 		} else if res.Provider == blueprint.NativeProvider {
 			targetField := normalizeMapFieldPathWithSchema(toPath, knownFields)
-			if isParamPatch && !isReservedCompositeField(paramName) && isWholeObjectParamForResource(bp, paramName, targetField, res, knownFields) {
-				report.Record(patchPath,
-					fmt.Sprintf("unsupported whole-object parameter wire from %q to %q; wire individual object members instead", fromPath, toPath))
-			} else if isParamPatch && paramName != "" && targetField != "" && !isReservedCompositeField(paramName) && isValidParamIdentifier(paramName) {
+			if targetField == "" || (!isParamPatch && !isCompositeMetadataName) {
+				report.Record(patchPath, fmt.Sprintf("unsupported toFieldPath %q in patch", toPath))
+			} else if wf, ok := wireFieldForTarget(targetField, false); ok {
 				if res.Fields == nil {
 					res.Fields = make(map[string]blueprint.Field)
 				}
-				res.Fields[targetField] = blueprint.Field{
-					From: "params." + paramName,
-				}
-				if isAdoptMapFieldWithSchema(targetField, knownFields) {
-					ensureParamDeclaredTyped(bp, paramName, "object")
-				} else {
-					ensureParamDeclared(bp, paramName)
-				}
-			} else {
-				report.Record(patchPath,
-					fmt.Sprintf("unsupported toFieldPath %q in patch", toPath))
+				res.Fields[targetField] = wf
 			}
 		} else {
 			report.Record(patchPath,
@@ -4874,6 +4861,8 @@ func resourceFromMap(m map[string]any, opts Options, placeholders []string, repo
 					} else {
 						res.Annotations[rawK] = blueprint.Field{Raw: rawStr}
 					}
+				} else if matchCompositeMetadataName(trimmed) {
+					res.Annotations[rawK] = blueprint.Field{From: blueprint.CompositeMetadataNameRef}
 				} else if tmplName := matchTemplateInclude(rawStr); tmplName != "" {
 					if templateExists(bp, tmplName) {
 						res.Annotations[rawK] = blueprint.Field{Template: tmplName}
@@ -5124,6 +5113,8 @@ func extractEnvelopeFields(prefix string, obj map[string]any, out map[string]blu
 						report.Record(fmt.Sprintf("resource.%s.envelope.%s", resName, path), "invalid environment reference")
 					}
 				}
+			} else if matchCompositeMetadataName(rawStr) {
+				out[path] = blueprint.Field{From: blueprint.CompositeMetadataNameRef}
 			} else if strings.Contains(rawStr, "{{") {
 				out[path] = blueprint.Field{Raw: rawStr}
 			} else {
@@ -5364,6 +5355,8 @@ func extractFields(prefix string, obj map[string]any, out map[string]blueprint.F
 				} else {
 					out[path] = blueprint.Field{From: "resources." + srcRes + "." + targetKind + "." + targetField}
 				}
+			} else if matchCompositeMetadataName(trimmed) {
+				out[path] = blueprint.Field{From: blueprint.CompositeMetadataNameRef}
 			} else if tmplName := matchTemplateInclude(rawStr); tmplName != "" && !isNative {
 				if templateExists(bp, tmplName) {
 					out[path] = blueprint.Field{Template: tmplName}
@@ -5428,6 +5421,8 @@ func extractFields(prefix string, obj map[string]any, out map[string]blueprint.F
 						} else {
 							out[elemPath] = blueprint.Field{From: "resources." + srcRes + "." + targetKind + "." + targetField}
 						}
+					} else if matchCompositeMetadataName(trimmed) {
+						out[elemPath] = blueprint.Field{From: blueprint.CompositeMetadataNameRef}
 					} else if tmplName := matchTemplateInclude(rawStr); tmplName != "" && !isNative {
 						if templateExists(bp, tmplName) {
 							out[elemPath] = blueprint.Field{Template: tmplName}

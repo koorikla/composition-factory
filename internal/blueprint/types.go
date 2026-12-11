@@ -859,11 +859,14 @@ func ParseWhen(expr string) (source, param, op, literal string, err error) {
 // a scalar on one line, or an indented block for a multi-line body (the
 // generator owns the nindent).
 //
-// From accepts two reference grammars:
+// From accepts four reference grammars:
 //
 //	params.<name>                       — an XRD parameter of the composite
+//	env.<key>                           — a declared environment key
 //	resources.<name>.status.<path>      — a status value observed on another
 //	                                      composed resource in this blueprint
+//	resources.<name>.metadata.name      — another composed resource's name
+//	composite.metadata.name             — the composite XR's metadata.name
 //
 // A status reference is a cross-resource wire: the value exists only after
 // the referenced resource has been observed at least once, so the emitter
@@ -960,6 +963,9 @@ func EnvRef(ref string) (key string, ok bool) {
 
 // statusRefPrefix marks a Field.From cross-resource status reference.
 const statusRefPrefix = "resources."
+
+// CompositeMetadataNameRef is the Field.From grammar for the composite XR's metadata.name.
+const CompositeMetadataNameRef = "composite.metadata.name"
 
 // StatusRef splits a well-formed cross-resource reference
 // resources.<name>.status.<path> into its resource name and status-relative

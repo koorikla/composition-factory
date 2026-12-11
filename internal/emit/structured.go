@@ -21,6 +21,7 @@ const (
 	rhsParam
 	rhsStatus
 	rhsMetadata
+	rhsCompositeMetadata
 	rhsEnv
 )
 
@@ -304,6 +305,27 @@ func resolveFieldRHSWithVisited(p string, f blueprint.Field, r blueprint.Resourc
 		if err != nil {
 			return s, "", "", fmt.Errorf("resource %q field %q: %w", r.Name, p, err)
 		}
+		if ref.IsCompositeMetadataName() {
+			if err := checkFieldWireContainer(r.Name, p, branch, targetType, isMap); err != nil {
+				return s, "", "", err
+			}
+			if !isFieldTypeCompatible(targetType, "string", isMap) {
+				return s, "", "", fmt.Errorf("resource %q field %q has type %q in the CRD schema, but composite.metadata.name has type \"string\" — the wire would render a YAML scalar of the wrong type, which the API server rejects on apply", r.Name, p, targetType)
+			}
+			s.kind = rhsCompositeMetadata
+			s.rawExpr = "$xr"
+			s.targetType = targetType
+			s.sourceType = "string"
+			if isMap {
+				s.targetType = "string"
+			}
+			if isByte {
+				rhs = "{{ $xr | b64enc | quote }}"
+			} else {
+				rhs = "{{ $xr | quote }}"
+			}
+			return s, rhs, "", nil
+		}
 		if ref.Resource != "" {
 			if branch {
 				return s, "", "", fmt.Errorf("resource %q field %q is an object; a from: wire renders one scalar and cannot fill it — wire its individual children (e.g. %s.<key>), or set the whole node with raw:", r.Name, p, p)
@@ -492,6 +514,19 @@ func resolveFieldRHSWithVisited(p string, f blueprint.Field, r blueprint.Resourc
 		}
 	}
 	return s, rhs, guard, nil
+}
+
+func checkFieldWireContainer(resourceName, fieldPath string, branch bool, targetType string, isMap bool) error {
+	if branch {
+		return fmt.Errorf("resource %q field %q is an object; a from: wire renders one scalar and cannot fill it — wire its individual children (e.g. %s.<key>), or set the whole node with raw:", resourceName, fieldPath, fieldPath)
+	}
+	if targetType == "array" {
+		return fmt.Errorf("resource %q field %q is an array, and a from: wire cannot render a list in v1 — a scalar parameter renders one scalar, and array parameters are not supported. Use value: with comma-separated entries, or raw: for literal YAML", resourceName, fieldPath)
+	}
+	if targetType == "map" && !isMap {
+		return fmt.Errorf("resource %q field %q is a map, and a from: wire cannot render one in v1. Set it with raw:", resourceName, fieldPath)
+	}
+	return nil
 }
 
 // isIntOrStringNode reports whether a schema leaf is a Kubernetes IntOrString.

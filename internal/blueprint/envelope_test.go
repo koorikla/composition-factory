@@ -244,3 +244,21 @@ func TestFailedRenameLeavesEnvelopeUntouched(t *testing.T) {
 		t.Errorf("a failed rename mutated the envelope wire to %q", got)
 	}
 }
+
+func TestValidateAcceptsEnvelopeCompositeMetadataName(t *testing.T) {
+	b := envelopeBlueprint(func(b *Blueprint) {
+		b.Spec.Resources[0].Envelope["writeConnectionSecretToRef.name"] = Field{From: CompositeMetadataNameRef}
+	})
+	if err := b.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+}
+
+func TestValidateRejectsEnvelopeOtherCompositePath(t *testing.T) {
+	b := envelopeBlueprint(func(b *Blueprint) {
+		b.Spec.Resources[0].Envelope["writeConnectionSecretToRef.name"] = Field{From: "composite.metadata.uid"}
+	})
+	if err := b.Validate(); err == nil {
+		t.Fatal("Validate accepted composite.metadata.uid in envelope, want refusal")
+	}
+}

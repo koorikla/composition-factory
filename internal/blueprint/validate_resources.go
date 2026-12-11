@@ -252,6 +252,9 @@ func (b *Blueprint) validateFields(r Resource) error {
 			if err != nil {
 				return fmt.Errorf("resource %q field %q: %w", r.Name, p, err)
 			}
+			if ref.IsCompositeMetadataName() {
+				continue
+			}
 			if ref.Resource != "" {
 				if ref.IsMetadataName() {
 					if err := b.validateMetadataRef(r, fmt.Sprintf("field %q", p), f.From); err != nil {

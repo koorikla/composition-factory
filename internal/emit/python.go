@@ -389,6 +389,11 @@ func pythonStructuredRHS(s structuredRHS, fallbackRHS string) string {
 			return fmt.Sprintf("_b64(%s)", expr)
 		}
 		return expr
+	case rhsCompositeMetadata:
+		if s.isByte {
+			return "_b64(xr_name)"
+		}
+		return "xr_name"
 	case rhsEnv:
 		expr := fmt.Sprintf("env.get(%q)", s.param)
 		if s.hasEnvDef {

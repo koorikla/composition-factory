@@ -33,16 +33,22 @@ import (
 //     conditions[0].type, and [0] is not an identifier — a status wire
 //     cannot cross an array in M-scope.
 type FromRef struct {
-	Param        string
-	Env          string
-	Resource     string
-	StatusPath   []string
-	MetadataPath string
+	Param             string
+	Env               string
+	Resource          string
+	StatusPath        []string
+	MetadataPath      string
+	CompositeMetadata string
 }
 
 // IsMetadataName reports whether this ref points to another resource's metadata.name.
 func (r FromRef) IsMetadataName() bool {
 	return r.Resource != "" && r.MetadataPath == "name"
+}
+
+// IsCompositeMetadataName reports whether this ref points to the composite XR's metadata.name.
+func (r FromRef) IsCompositeMetadataName() bool {
+	return r.CompositeMetadata == "name"
 }
 
 // statusSegmentRE is the Go text/template field-access grammar: after a dot,
@@ -55,6 +61,9 @@ var statusSegmentRE = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 // Validate's job (it has the document), and whether the status path exists
 // in the source CRD's schema is the emit layer's (it has the CRDs).
 func ParseFrom(s string) (FromRef, error) {
+	if s == CompositeMetadataNameRef {
+		return FromRef{CompositeMetadata: "name"}, nil
+	}
 	if param, ok := strings.CutPrefix(s, "params."); ok {
 		return FromRef{Param: param}, nil
 	}
@@ -99,5 +108,5 @@ func ParseFrom(s string) (FromRef, error) {
 		return FromRef{Resource: name, StatusPath: segs}, nil
 	}
 	return FromRef{}, fmt.Errorf("from must start with params.<name>, "+
-		"params.<name>.<member>, env.<key>, resources.<name>.status.<path> or resources.<name>.metadata.name (got %q)", s)
+		"params.<name>.<member>, env.<key>, resources.<name>.status.<path>, resources.<name>.metadata.name or composite.metadata.name (got %q)", s)
 }
