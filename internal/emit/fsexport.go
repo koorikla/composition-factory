@@ -30,9 +30,10 @@ func inlineTemplateBody(b *blueprint.Blueprint, crds []schema.CRD) ([]byte, erro
 }
 
 // TemplateFiles splits the template body into individual document files:
-// 000-context.yaml (user defines + context assignments) followed by one
-// numbered file per resource (e.g. 001-main-queue.yaml, including the leading
-// `---` separator). Concatenating these in lexical order reproduces the inline
+// 000-context.yaml (user defines + context assignments), one numbered file per
+// resource (e.g. 001-main-queue.yaml, including the leading `---` separator),
+// and a trailing NNN-status.yaml file when spec.xrd.status produces a composite
+// status template. Concatenating these in lexical order reproduces the inline
 // body exactly.
 func TemplateFiles(b *blueprint.Blueprint, crds []schema.CRD) ([]TemplateFile, error) {
 	wantNamespaced := b.Spec.XRD.Scope == "Namespaced"
@@ -53,6 +54,19 @@ func TemplateFiles(b *blueprint.Blueprint, crds []schema.CRD) ([]TemplateFile, e
 		files[i+1] = TemplateFile{
 			Name: fmt.Sprintf("%03d-%s.yaml", i+1, r.Name),
 			Body: dr.Bytes(),
+		}
+	}
+
+	if len(b.Spec.XRD.Status) > 0 {
+		ds := NewDoc()
+		if err := writeCompositeStatusTemplate(ds, 0, b, crds, wantNamespaced); err != nil {
+			return nil, err
+		}
+		if ds.buf.Len() > 0 {
+			files = append(files, TemplateFile{
+				Name: fmt.Sprintf("%03d-status.yaml", len(b.Spec.Resources)+1),
+				Body: ds.Bytes(),
+			})
 		}
 	}
 	return files, nil
