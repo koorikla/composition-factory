@@ -245,11 +245,15 @@ func validateParameterScalars(fieldPath string, p Parameter) error {
 }
 
 // validateParameterMembers checks a typed object parameter's declared
-// members: identifier-shaped names (each becomes a raw YAML map key in the
-// emitted XRD schema, the same position a parameter name occupies), scalar
-// types only, no nesting past one level, and the same scalar/default rules
-// top-level parameters get. Members are visited in sorted order so the same
-// blueprint names the same problem first, every time.
+// members: identifier-shaped names (camelCase and not a YAML keyword, since
+// each becomes a raw YAML map key in the emitted XRD schema, the same position
+// a parameter name occupies), scalar types (string, integer, number, boolean)
+// with the same scalar/default rules top-level parameters get (and no `from`
+// or `properties`), and nested `object` members. An `object` member may not
+// carry `default` or `enum` and recurses into its `properties` to arbitrary
+// depth (while a propertyless object keeps the free-form string-map rule).
+// Members are visited in sorted order so the same blueprint names the same
+// problem first, every time.
 func validateParameterMembers(paramPath string, p Parameter) error {
 	names := make([]string, 0, len(p.Properties))
 	for m := range p.Properties {

@@ -127,7 +127,7 @@ func (s *server) register(srv *sdk.Server) {
 			},
 			"parameter": {
 				"type": "object",
-				"description": "The parameter declaration: {type, required, enum, default, description}."
+				"description": "The parameter declaration: {type, required, enum, default, description, properties (for type: object nested members)}."
 			}
 		},
 		"required": ["name", "parameter"],
@@ -154,7 +154,7 @@ func (s *server) register(srv *sdk.Server) {
 			},
 			"parameter": {
 				"type": "object",
-				"description": "The complete replacement declaration: {type, required, enum, default, description}."
+				"description": "The complete replacement declaration: {type, required, enum, default, description, properties (for type: object nested members)}."
 			}
 		},
 		"required": ["name", "parameter"],
