@@ -1121,25 +1121,123 @@ function showKindPreview(row) {
 function nextCardPosition(d) {
   const positions = store.state.positions || {};
   const resources = (d && d.spec && d.spec.resources) || [];
-  if (!resources.length) {
-    return { x: 330, y: 40 };
+  const canvasEl = typeof document !== "undefined" ? document.getElementById("canvas") : null;
+
+  const DEFAULT_W = 240;
+  const DEFAULT_H = 160;
+  const MAX_NEW_W = 340; // .node max-width in proto.css
+  const NEW_CARD_H = 480;
+  const GAP_X = 32;
+  const GAP_Y = 24;
+  const BASE_X = 330;
+  const START_Y = 40;
+  const COL_MAX_Y = 560;
+
+  const rects = [];
+  const sourceRects = [];
+  const resourceXs = [];
+  const seenIds = new Set();
+
+  function escapeId(id) {
+    return typeof CSS !== "undefined" && CSS.escape ? CSS.escape(id) : id;
   }
-  let maxX = 0;
-  let maxY = 0;
-  resources.forEach(function (r) {
-    const p = positions[r.name];
-    if (p) {
-      if (p.x > maxX) maxX = p.x;
-      if (p.y > maxY) maxY = p.y;
+
+  function addRect(id, isSource) {
+    if (!id || seenIds.has(id)) return;
+    seenIds.add(id);
+    const el = /** @type {HTMLElement | null} */ (canvasEl ? canvasEl.querySelector('.node[data-id="' + escapeId(id) + '"]') : null);
+    const p = positions[id];
+    const x = p ? p.x : (el ? el.offsetLeft : NaN);
+    const y = p ? p.y : (el ? el.offsetTop : NaN);
+    if (isNaN(x) || isNaN(y)) return;
+    const stackExtra = (el && el.classList && el.classList.contains("stack")) ? 8 : 0;
+    const w = (el && el.offsetWidth > 0 ? el.offsetWidth : DEFAULT_W) + stackExtra;
+    const h = (el && el.offsetHeight > 0 ? el.offsetHeight : DEFAULT_H) + stackExtra;
+    const rect = { x: x, y: y, w: w, h: h };
+    rects.push(rect);
+    if (isSource) {
+      sourceRects.push(rect);
+    } else {
+      resourceXs.push(x);
     }
+  }
+
+  addRect("xrd", true);
+  addRect("environment", true);
+  resources.forEach(function (r) {
+    if (r && r.name) addRect(r.name, false);
   });
-  if (maxX === 0 && maxY === 0) {
-    return { x: 330 + (resources.length * 28), y: 40 + (resources.length * 28) };
+  if (canvasEl) {
+    canvasEl.querySelectorAll(".node[data-id]").forEach(function (el) {
+      const id = el.getAttribute("data-id");
+      addRect(id, id === "xrd" || id === "environment");
+    });
   }
-  if (maxY + 180 > 560) {
-    return { x: maxX + 260, y: 40 };
+
+  function overlaps(a, b) {
+    return a.x < b.x + b.w + GAP_X &&
+      b.x < a.x + a.w + GAP_X &&
+      a.y < b.y + b.h + GAP_Y &&
+      b.y < a.y + a.h + GAP_Y;
   }
-  return { x: Math.max(330, maxX), y: maxY + 140 };
+
+  // Keep the starting resource column clear of xrd/environment cards.
+  let startX = BASE_X;
+  sourceRects.sort(function (a, b) { return a.x - b.x; });
+  for (let i = 0; i < sourceRects.length; i++) {
+    const s = sourceRects[i];
+    if (s.x < startX + MAX_NEW_W + GAP_X && s.x + s.w + GAP_X > startX) {
+      startX = s.x + s.w + GAP_X;
+    }
+  }
+
+  // Phase 1: try placing below existing cards in an existing column (within COL_MAX_Y).
+  const existingCols = [startX];
+  resourceXs.forEach(function (x) {
+    if (x >= startX && existingCols.indexOf(x) === -1) existingCols.push(x);
+  });
+  existingCols.sort(function (a, b) { return a - b; });
+
+  for (let ci = 0; ci < existingCols.length; ci++) {
+    const colX = existingCols[ci];
+    let y = START_Y;
+    for (let step = 0; step <= rects.length; step++) {
+      const cand = { x: colX, y: y, w: MAX_NEW_W, h: NEW_CARD_H };
+      let maxBottom = -1;
+      for (let ri = 0; ri < rects.length; ri++) {
+        if (overlaps(cand, rects[ri])) {
+          const bottom = rects[ri].y + rects[ri].h + GAP_Y;
+          if (bottom > maxBottom) maxBottom = bottom;
+        }
+      }
+      if (maxBottom < 0) {
+        if (y <= COL_MAX_Y) return { x: colX, y: y };
+        break;
+      }
+      y = maxBottom;
+      if (y > COL_MAX_Y) break;
+    }
+  }
+
+  // Phase 2: start a new column at START_Y that is horizontally clear of all existing cards.
+  const newCols = [startX];
+  rects.forEach(function (r) {
+    const nx = r.x + r.w + GAP_X;
+    if (nx >= startX && newCols.indexOf(nx) === -1) newCols.push(nx);
+  });
+  newCols.sort(function (a, b) { return a - b; });
+
+  for (let ci = 0; ci < newCols.length; ci++) {
+    const colX = newCols[ci];
+    const blocked = rects.some(function (r) {
+      return colX < r.x + r.w + GAP_X && r.x < colX + MAX_NEW_W + GAP_X;
+    });
+    if (!blocked) {
+      return { x: colX, y: START_Y };
+    }
+  }
+
+  return { x: startX, y: START_Y };
 }
 
 async function placeKind(kindName, apiVersion, provider) {
