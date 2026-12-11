@@ -1,10 +1,11 @@
 // tests/cf565-starter-icon-dark-contrast.spec.js
 const { test, expect } = require('@playwright/test');
-const { guardPageErrors, canvasSettled } = require('./helpers');
+const { resetDoc, guardPageErrors, canvasSettled } = require('./helpers');
 
 guardPageErrors();
 
-test('CF-565: Starter Blueprints modal .example-icon badges maintain >= 4.5:1 contrast in dark theme', async ({ page }) => {
+test('CF-565: Starter Blueprints modal .example-icon badges maintain >= 4.5:1 contrast in dark theme', async ({ page, request }) => {
+  await resetDoc(request);
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.goto('/');
   await canvasSettled(page);
