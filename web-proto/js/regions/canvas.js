@@ -50,8 +50,9 @@ let wiresEl = null;   // #wires svg
 let delOverlayEl = null; // svg.wire-del-overlay above cards for selected wire delete button
 
 let kindsCache = null;          // /api/kinds result .kinds (array) or null
-const schemaCache = new Map();  // "apiVersion|kind" -> {byPath:Object, requiredPaths:string[]}
+const schemaCache = new Map();  // "apiVersion|kind" -> {byPath:Object, envelopeByPath:Object, requiredPaths:string[]}
 const schemaLoading = new Set();
+const kindDetailCache = new Map(); // "apiVersion|kind" -> Promise<{kind, envelope, status}|null>
 let inited = false;
 let rafWires = 0;
 let needsFit = true;
@@ -342,6 +343,38 @@ function isValidStatusPath(p) {
   return true;
 }
 
+function hasSetFieldValue(f) {
+  if (!f || typeof f !== "object") return false;
+  return !!(
+    (typeof f.from === "string" && f.from) ||
+    (typeof f.raw === "string" && f.raw) ||
+    (typeof f.value === "string" && f.value)
+  );
+}
+
+function isOptionalParamWire(d, parsed) {
+  if (!parsed || parsed.kind !== "param") return false;
+  const params = d && d.spec && d.spec.xrd && d.spec.xrd.parameters;
+  if (!params || !parsed.param) return true;
+  const parts = parsed.param.split(".");
+  let cur = params[parts[0]];
+  if (!cur) return true;
+  for (let i = 1; i < parts.length; i++) {
+    if (!cur.properties || !cur.properties[parts[i]]) return true;
+    cur = cur.properties[parts[i]];
+  }
+  return !cur.required && !cur.requiredChain;
+}
+
+function kindDetailFor(meta) {
+  if (!meta) return Promise.resolve(null);
+  const key = meta.apiVersion + "|" + meta.kind;
+  if (!kindDetailCache.has(key)) {
+    kindDetailCache.set(key, A.getKind(meta.apiVersion, meta.kind).catch(function () { return null; }));
+  }
+  return kindDetailCache.get(key);
+}
+
 function schemaFor(resource) {
   const meta = kindMeta(resource);
   if (!meta) return null;
@@ -349,8 +382,14 @@ function schemaFor(resource) {
   if (schemaCache.has(key)) return schemaCache.get(key);
   if (!schemaLoading.has(key)) {
     schemaLoading.add(key);
-    A.getKindFields(meta.apiVersion, meta.kind).then(function (res) {
+    Promise.all([
+      A.getKindFields(meta.apiVersion, meta.kind),
+      kindDetailFor(meta),
+    ]).then(function (results) {
+      const res = /** @type {any} */ (results[0] || {});
+      const detail = /** @type {any} */ (results[1] || {});
       const byPath = {};
+      const envelopeByPath = {};
       const requiredPaths = [];
       (res.fields || []).forEach(function (f) {
         byPath[f.path] = f;
@@ -365,7 +404,10 @@ function schemaFor(resource) {
         requiredPaths.push(b.path);
         byPath[b.path] = { path: b.path, type: b.type || "object", required: true, requiredChain: true, branch: true };
       });
-      schemaCache.set(key, { byPath: byPath, requiredPaths: requiredPaths });
+      ((detail && detail.envelope) || res.envelope || []).forEach(function (ef) {
+        envelopeByPath[ef.path] = ef;
+      });
+      schemaCache.set(key, { byPath: byPath, envelopeByPath: envelopeByPath, requiredPaths: requiredPaths });
       render();
     }).catch(function () { /* type labels stay blank; not fatal */ });
   }
@@ -556,13 +598,7 @@ function resourceCardHTML(d, r, sel) {
       }
     }
     const isFieldReq = isFieldEffectivelyRequired(sf, r);
-    let optWarn = false;
-    if (isFieldReq && parsed && parsed.kind === "param") {
-      const pObj = (d.spec.xrd && d.spec.xrd.parameters && d.spec.xrd.parameters[parsed.param]) || {};
-      if (!pObj.required && !pObj.requiredChain) {
-        optWarn = true;
-      }
-    }
+    const optWarn = !!(isFieldReq && isOptionalParamWire(d, parsed));
     let title = p + (sf ? " \u00b7 " + sf.type + (isFieldReq ? " \u00b7 required" : "") : "") +
       (sf && sf.description ? "\n" + sf.description : "");
     if (parsed) {
@@ -591,6 +627,7 @@ function resourceCardHTML(d, r, sel) {
 
   envKeys.forEach(function (p) {
     const f = envFields[p];
+    const ef = schema && schema.envelopeByPath ? schema.envelopeByPath[p] : null;
     const parsed = f && f.from ? parseFrom(f.from) : null;
     let dot = "var(--rule-2)";
     if (parsed) {
@@ -602,6 +639,9 @@ function resourceCardHTML(d, r, sel) {
         dot = "var(--shared)";
       }
     }
+    const isAuto = !hasSetFieldValue(f) && (p === "providerConfigRef.name" || p === "providerConfigRef.kind");
+    const isEnvReq = isFieldEffectivelyRequired(ef, r, true) && !isAuto;
+    const optWarn = !!(isEnvReq && isOptionalParamWire(d, parsed));
     let title = r.name + ".envelope." + p + " (Crossplane envelope)";
     if (parsed) {
       if (parsed.kind === "status") {
@@ -612,10 +652,18 @@ function resourceCardHTML(d, r, sel) {
         title = "$" + parsed.param + " \u2192 " + r.name + ".envelope." + p;
       }
     }
+    if (isEnvReq) {
+      title += " \u00b7 required";
+    }
+    if (optWarn) {
+      title += " \u00b7 \u26a0 optional parameter wired to required field: render will omit if missing";
+    }
     h += portRow(r.name, "envelope." + p, {
       dir: "in",
       dotColor: dot,
-      req: false,
+      req: isEnvReq,
+      warn: optWarn ? "Optional parameter wired to required field: render will omit if missing" : null,
+      cls: optWarn ? "port-opt-warn" : "",
       ty: "env",
       label: portLabels["env:" + p] || ("env." + shortPath(p)),
       title: title,
@@ -1461,7 +1509,7 @@ function statusLeavesFor(meta) {
   const key = meta.apiVersion + "|" + meta.kind;
   if (key in statusLeafCache) return statusLeafCache[key];
   statusLeafCache[key] = null; // in flight
-  A.getKind(meta.apiVersion, meta.kind).then(function (detail) {
+  kindDetailFor(meta).then(function (detail) {
     const rawLeaves = (detail && detail.status || []).map(function (f) { return f.path; });
     const leaves = rawLeaves.filter(isValidStatusPath);
     // atProvider outputs first — they are what other objects depend on

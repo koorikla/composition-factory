@@ -16,6 +16,7 @@ import { mapResourceCoordinates, deleteEnvKeyFromDoc, renameEnvKeyInDoc, parseEn
 
 import { state, PARAM_TYPES } from "./inspector/state.js";
 import { scaffoldResourceFields } from "./canvas.js";
+import { isFieldEffectivelyRequired } from "./canvas/drag-to-wire.js";
 import { essentialsHtml } from "./inspector/essentials.js";
 import { manifestHtml, searchHitsHtml, countSearchHits, setupSearchBadge, resetSearchBadge, updateSearchVisible, readView, afterManifestRender } from "./inspector/manifest.js";
 import { setView } from "./inspector/events.js";
@@ -403,31 +404,6 @@ function wireSelectHtml(path, fieldType, params, otherResources, otherStatusMap,
 }
 
 
-
-function isFieldEffectivelyRequired(f, res, isEnvelope) {
-  if (!f) return false;
-  if (f.branch) return true;
-  if (!f.required && !f.requiredChain) return false;
-  if (f.requiredChain) return true;
-  var parts = f.path.split(".");
-  var resFields = isEnvelope ? ((res && res.envelope) || {}) : ((res && res.fields) || {});
-  for (var i = 1; i < parts.length; i++) {
-    var ancestor = parts.slice(0, i).join(".");
-    var hasSet = Object.keys(resFields).some(function (k) {
-      if (k === f.path || k.startsWith(f.path + ".") || k.startsWith(f.path + "[")) {
-        return false;
-      }
-      if (k === ancestor || k.startsWith(ancestor + ".") || k.startsWith(ancestor + "[")) {
-        return !!entryOf(res, k, isEnvelope);
-      }
-      return false;
-    });
-    if (!hasSet) {
-      return false;
-    }
-  }
-  return true;
-}
 
 function fieldCardOpenHtml(path, type, depth, extraCls, badgeHtml, controlsHtml) {
   var isDeep = !!path && path.indexOf(".") !== -1 && path.length > 20;
