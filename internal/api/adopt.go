@@ -9,6 +9,7 @@ import (
 
 	"github.com/koorikla/compositionfactory/internal/adopt"
 	"github.com/koorikla/compositionfactory/internal/blueprint"
+	"sigs.k8s.io/yaml"
 )
 
 type adoptRequest struct {
@@ -50,15 +51,22 @@ func (srv *server) handleAdoptBlueprint(w http.ResponseWriter, r *http.Request) 
 
 	opts := adopt.Options{
 		DefaultProviderRef: req.Provider,
-		BaseBlueprint:      req.BaseBlueprint,
 	}
 	if srv.Store != nil {
 		opts.Store = srv.Store
 		opts.CacheDir = srv.Store.Root
 	}
-	if opts.BaseBlueprint == nil && srv.Blueprint != "" {
+	target, validTarget := inspectAdoptManifest([]byte(req.Manifest))
+	if req.BaseBlueprint != nil {
+		if validTarget && baseBlueprintMatchesTarget(req.BaseBlueprint, target) {
+			opts.BaseBlueprint = req.BaseBlueprint
+		}
+	} else if validTarget && !target.hasComposition && target.hasXRD && srv.Blueprint != "" {
+		// Only load the workspace blueprint as BaseBlueprint when adopting an XRD
+		// alone to complement it; a fresh Composition with baseBlueprint omitted
+		// must not inherit spec.sources or metadata from whatever is on disk.
 		if data, err := os.ReadFile(srv.Blueprint); err == nil {
-			if existingBP, err := blueprint.Parse(data); err == nil {
+			if existingBP, err := blueprint.Parse(data); err == nil && baseBlueprintMatchesTarget(existingBP, target) {
 				opts.BaseBlueprint = existingBP
 			}
 		}
@@ -95,4 +103,115 @@ func (srv *server) handleAdoptBlueprint(w http.ResponseWriter, r *http.Request) 
 		LossReport: report,
 		Persisted:  persisted,
 	})
+}
+
+type manifestTarget struct {
+	hasComposition bool
+	hasXRD         bool
+	group          string
+	kind           string
+}
+
+// inspectAdoptManifest extracts whether the manifest carries a Composition or XRD
+// and resolves the target XRD group and kind so unrelated BaseBlueprints are ignored.
+func inspectAdoptManifest(manifest []byte) (manifestTarget, bool) {
+	var docs []map[string]any
+	for _, chunk := range blueprint.SplitDocs(manifest) {
+		var doc map[string]any
+		if err := yaml.Unmarshal(chunk, &doc); err != nil {
+			return manifestTarget{}, false
+		}
+		if len(doc) == 0 {
+			continue
+		}
+		if kind, _ := doc["kind"].(string); kind == "List" {
+			if items, ok := doc["items"].([]any); ok {
+				for _, item := range items {
+					if itemMap, ok := item.(map[string]any); ok {
+						docs = append(docs, itemMap)
+					}
+				}
+				continue
+			}
+		}
+		docs = append(docs, doc)
+	}
+
+	var compDocs []map[string]any
+	var xrdDocs []map[string]any
+	for _, d := range docs {
+		switch kind, _ := d["kind"].(string); kind {
+		case "Composition":
+			compDocs = append(compDocs, d)
+		case "CompositeResourceDefinition":
+			xrdDocs = append(xrdDocs, d)
+		}
+	}
+
+	if len(compDocs) > 0 {
+		if len(compDocs) > 1 {
+			return manifestTarget{hasComposition: true}, false
+		}
+		target := manifestTarget{hasComposition: true, hasXRD: len(xrdDocs) > 0}
+		if spec, ok := compDocs[0]["spec"].(map[string]any); ok {
+			if ctr, ok := spec["compositeTypeRef"].(map[string]any); ok {
+				target.kind, _ = ctr["kind"].(string)
+				if av, ok := ctr["apiVersion"].(string); ok {
+					if parts := strings.Split(av, "/"); len(parts) == 2 {
+						target.group = parts[0]
+					}
+				}
+			}
+		}
+		if target.kind != "" {
+			for _, xd := range xrdDocs {
+				xSpec, _ := xd["spec"].(map[string]any)
+				names, _ := xSpec["names"].(map[string]any)
+				xrdKind, _ := names["kind"].(string)
+				if xrdKind != "" && strings.EqualFold(xrdKind, target.kind) {
+					if g, ok := xSpec["group"].(string); ok && g != "" {
+						target.group = g
+					}
+					target.kind = xrdKind
+					break
+				}
+			}
+		}
+		if target.kind == "" {
+			target.kind = "XComposite"
+		}
+		if target.group == "" {
+			target.group = "example.org"
+		}
+		return target, true
+	}
+
+	if len(xrdDocs) > 0 {
+		target := manifestTarget{hasXRD: true}
+		if xSpec, ok := xrdDocs[0]["spec"].(map[string]any); ok {
+			target.group, _ = xSpec["group"].(string)
+			if names, ok := xSpec["names"].(map[string]any); ok {
+				target.kind, _ = names["kind"].(string)
+			}
+		}
+		if target.group == "" || target.kind == "" {
+			return target, false
+		}
+		return target, true
+	}
+
+	return manifestTarget{}, false
+}
+
+func baseBlueprintMatchesTarget(base *blueprint.Blueprint, target manifestTarget) bool {
+	if base == nil {
+		return false
+	}
+	if base.Spec.XRD.Kind != "" && target.kind != "" && !strings.EqualFold(base.Spec.XRD.Kind, target.kind) {
+		return false
+	}
+	if base.Spec.XRD.Group != "" && target.group != "" && !strings.EqualFold(base.Spec.XRD.Group, target.group) {
+		return false
+	}
+	return true
 }
