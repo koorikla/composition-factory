@@ -42,7 +42,7 @@ var root = null;
 var booted = false;
 
 var el = {};
-var tab = "comp";          // "comp" | "xrd" | "fns" | "rbac.yaml" | "bp" | "pkg" | "rbac" | "runtime" | "tpl:<file>" | "pc:<family>"
+var tab = "comp";          // "comp" | "xrd" | "fns" | "rbac.yaml" | "bp" | "pkg" | "rbac" | "runtime" | "tpl:<file>" | "pc:<family>" | "ec:<name>"
 var genTimer = null;
 var collapsedGroups = {};
 var rbacCache = null;      // invalidated on every doc emit
@@ -61,6 +61,18 @@ var servedBlueprintPath = "";
 var isContainerEnv = false;
 
 /* ---------- tree explorer + tabs (built live) ---------- */
+
+function collectEnvironmentConfigOutputs(outputs) {
+  var list = [];
+  (outputs || []).forEach(function (o) {
+    var m = /(?:^|[\\/])environmentconfigs[\\/]([^\\/]+)\.yaml$/.exec(o.path);
+    if (m) list.push({ name: m[1], path: o.path, body: o.body || "" });
+  });
+  list.sort(function (a, b) {
+    return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0);
+  });
+  return list;
+}
 
 function bpFileLabel(doc) {
   if (servedBlueprintPath) {
@@ -155,6 +167,18 @@ function buildTree() {
     });
   }
 
+  // 5. EnvironmentConfigs
+  var envConfigOutputs = collectEnvironmentConfigOutputs(outputs);
+  if (envConfigOutputs.length > 0) {
+    categories.push({
+      id: "envconfigs",
+      title: "EnvironmentConfigs",
+      items: envConfigOutputs.map(function (ec) {
+        return { key: "ec:" + ec.name, name: ec.name + ".yaml", icon: "🌐", path: ec.path };
+      })
+    });
+  }
+
   var genFailed = !store.state.lastGenerate || !!store.state.generateError;
 
   var genCount = 0;
@@ -219,9 +243,19 @@ function updateBreadcrumb() {
 function buildTabs() {
   var bpLabel = bpFileLabel(store.state.doc);
   var genFailed = !store.state.lastGenerate || !!store.state.generateError;
+  var g = store.state.lastGenerate;
+  var outputs = (g && g.outputs || []);
+  var envConfigOutputs = collectEnvironmentConfigOutputs(outputs);
   var rbacOut = matchOutput("rbac.yaml");
   if (!genFailed && tab === "rbac.yaml" && !rbacOut) {
     tab = "comp";
+  }
+  if (!genFailed && tab.indexOf("ec:") === 0) {
+    var activeEcName = tab.slice(3);
+    var hasActiveEc = envConfigOutputs.some(function (ec) { return ec.name === activeEcName; });
+    if (!hasActiveEc) {
+      tab = "comp";
+    }
   }
   var genDis = genFailed ? ' disabled aria-disabled="true"' : '';
   var h =
@@ -235,8 +269,6 @@ function buildTabs() {
     '<button data-t="bp" aria-pressed="' + (tab === "bp") + '">' + esc(bpLabel) + '</button>' +
     '<button data-t="pkg" aria-pressed="' + (tab === "pkg") + '">package.yaml</button>';
 
-  var g = store.state.lastGenerate;
-  var outputs = (g && g.outputs || []);
   var hasRuntime = false;
   var tplOutputs = [];
   outputs.forEach(function (o) {
@@ -260,6 +292,10 @@ function buildTabs() {
     var key = "pc:" + m[1];
     h += '<button data-t="' + key + '" aria-pressed="' + (tab === key) + '">providerconfigs/' + m[1] + ".yaml</button>";
   });
+  envConfigOutputs.forEach(function (ec) {
+    var key = "ec:" + ec.name;
+    h += '<button data-t="' + esc(key) + '" aria-pressed="' + (tab === key) + '"' + genDis + '>environmentconfigs/' + esc(ec.name) + ".yaml</button>";
+  });
   h += '<button data-t="rbac" aria-pressed="' + (tab === "rbac") + '">rbac</button>';
   el.tabs.innerHTML = h;
 
@@ -268,7 +304,7 @@ function buildTabs() {
 
 function selectTab(newTab) {
   var genFailed = !store.state.lastGenerate || !!store.state.generateError;
-  var isEngineTab = (newTab === "comp" || newTab === "xrd" || newTab === "fns" || newTab === "rbac.yaml" || newTab === "runtime" || newTab.indexOf("tpl:") === 0 || newTab.indexOf("pc:") === 0);
+  var isEngineTab = (newTab === "comp" || newTab === "xrd" || newTab === "fns" || newTab === "rbac.yaml" || newTab === "runtime" || newTab.indexOf("tpl:") === 0 || newTab.indexOf("pc:") === 0 || newTab.indexOf("ec:") === 0);
   if (genFailed && isEngineTab) {
     return;
   }
@@ -331,6 +367,13 @@ function currentText() {
       return new RegExp("providerconfigs[/\\\\]" + fam + "\\.yaml$").test(o.path);
     });
     return pcs.length ? pcs[0].body : "";
+  }
+  if (tab.indexOf("ec:") === 0) {
+    var ecName = tab.slice(3);
+    var ecs = collectEnvironmentConfigOutputs(g && g.outputs).filter(function (ec) {
+      return ec.name === ecName;
+    });
+    return ecs.length ? ecs[0].body : "";
   }
   if (tab === "runtime") {
     var rts = (g && g.outputs || []).filter(function (o) {
