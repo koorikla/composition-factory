@@ -529,33 +529,8 @@ func Adopt(manifest []byte, opts Options) (*blueprint.Blueprint, *LossReport, er
 		}
 	}
 
-	// 3. Match CompositeResourceDefinition documents against the Composition's kind
-	var xrdDoc map[string]any
-	var unmatchedXRDs []map[string]any
-	for _, xd := range xrdDocs {
-		var xrdKind string
-		if xSpec, ok := xd["spec"].(map[string]any); ok {
-			if names, ok := xSpec["names"].(map[string]any); ok {
-				xrdKind, _ = names["kind"].(string)
-			}
-		}
-		if xrdDoc == nil && xrdKind != "" && bp.Spec.XRD.Kind != "" && (xrdKind == bp.Spec.XRD.Kind || strings.EqualFold(xrdKind, bp.Spec.XRD.Kind)) {
-			xrdDoc = xd
-		} else {
-			unmatchedXRDs = append(unmatchedXRDs, xd)
-		}
-	}
-	for _, xd := range unmatchedXRDs {
-		name := ""
-		if meta, ok := xd["metadata"].(map[string]any); ok {
-			name, _ = meta["name"].(string)
-		}
-		target := "manifest.CompositeResourceDefinition"
-		if name != "" {
-			target = fmt.Sprintf("manifest.CompositeResourceDefinition/%s", name)
-		}
-		report.Record(target, "unmatched XRD omitted from blueprint adoption")
-	}
+	// 3. Match CompositeResourceDefinition documents against the Composition's group and kind
+	xrdDoc := matchXRDForBlueprint(xrdDocs, bp.Spec.XRD.Group, bp.Spec.XRD.Kind, report)
 	if xrdDoc != nil {
 		parseXRDDoc(xrdDoc, bp, report)
 	}
@@ -741,6 +716,69 @@ func adoptXRDComplement(xrdDoc map[string]any, opts Options, report *LossReport)
 	}
 
 	return &bp, report, nil
+}
+
+// matchXRDForBlueprint selects the CompositeResourceDefinition matching
+// targetGroup and targetKind (case-insensitively when non-empty on both sides),
+// preferring an explicit matching spec.group over an empty spec.group when
+// targetGroup is specified, and records every unmatched XRD in report.
+func matchXRDForBlueprint(xrdDocs []map[string]any, targetGroup, targetKind string, report *LossReport) map[string]any {
+	exactIdx := -1
+	fallbackIdx := -1
+	if targetKind != "" {
+		for i, xd := range xrdDocs {
+			var xrdGroup, xrdKind string
+			if xSpec, ok := xd["spec"].(map[string]any); ok {
+				xrdGroup, _ = xSpec["group"].(string)
+				if names, ok := xSpec["names"].(map[string]any); ok {
+					xrdKind, _ = names["kind"].(string)
+				}
+			}
+			if xrdKind == "" || !strings.EqualFold(xrdKind, targetKind) {
+				continue
+			}
+			if targetGroup != "" {
+				if xrdGroup != "" {
+					if strings.EqualFold(xrdGroup, targetGroup) && exactIdx == -1 {
+						exactIdx = i
+					}
+					continue
+				}
+				if fallbackIdx == -1 {
+					fallbackIdx = i
+				}
+				continue
+			}
+			if exactIdx == -1 {
+				exactIdx = i
+			}
+		}
+	}
+
+	matchedIdx := exactIdx
+	if matchedIdx == -1 {
+		matchedIdx = fallbackIdx
+	}
+
+	var matched map[string]any
+	for i, xd := range xrdDocs {
+		if i == matchedIdx {
+			matched = xd
+			continue
+		}
+		name := ""
+		if meta, ok := xd["metadata"].(map[string]any); ok {
+			name, _ = meta["name"].(string)
+		}
+		target := "manifest.CompositeResourceDefinition"
+		if name != "" {
+			target = fmt.Sprintf("manifest.CompositeResourceDefinition/%s", name)
+		}
+		if report != nil {
+			report.Record(target, "unmatched XRD omitted from blueprint adoption")
+		}
+	}
+	return matched
 }
 
 func baseBlueprintMatchesXRD(baseBP *blueprint.Blueprint, group, kind string) bool {
