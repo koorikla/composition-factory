@@ -1370,6 +1370,16 @@ func planCompositeStatusFields(b *blueprint.Blueprint, crds []schema.CRD, wantNa
 					path:  fullPath,
 					rhs:   rhs,
 					guard: guard,
+					structured: structuredRHS{
+						kind:       rhsStatus,
+						resource:   ref.Resource,
+						statusPath: strings.Join(ref.StatusPath, "."),
+						optional:   true,
+						guard:      guard,
+						rawExpr:    expr,
+						targetType: p.Type,
+						sourceType: leafType,
+					},
 				})
 			}
 		}
@@ -1382,17 +1392,25 @@ func planCompositeStatusFields(b *blueprint.Blueprint, crds []schema.CRD, wantNa
 	return plan, nil
 }
 
-func writeCompositeStatusTemplate(d *Doc, ti int, b *blueprint.Blueprint, crds []schema.CRD, wantNamespaced bool) error {
+// buildCompositeStatusTree plans spec.xrd.status and builds the nested tree of
+// composite status fields, returning nil when no wired status fields exist.
+func buildCompositeStatusTree(b *blueprint.Blueprint, crds []schema.CRD, wantNamespaced bool) (*nativeNode, error) {
+	if len(b.Spec.XRD.Status) == 0 {
+		return nil, nil
+	}
 	plan, err := planCompositeStatusFields(b, crds, wantNamespaced)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(plan) == 0 {
-		return nil
+		return nil, nil
 	}
+	return buildNativeTree(b.Spec.XRD.Kind, plan)
+}
 
-	root, err := buildNativeTree(b.Spec.XRD.Kind, plan)
-	if err != nil {
+func writeCompositeStatusTemplate(d *Doc, ti int, b *blueprint.Blueprint, crds []schema.CRD, wantNamespaced bool) error {
+	root, err := buildCompositeStatusTree(b, crds, wantNamespaced)
+	if err != nil || root == nil {
 		return err
 	}
 
