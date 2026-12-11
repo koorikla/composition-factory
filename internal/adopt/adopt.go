@@ -386,6 +386,11 @@ func Adopt(manifest []byte, opts Options) (*blueprint.Blueprint, *LossReport, er
 		compDoc = compDocs[0]
 	}
 
+	targetGroup, targetKind := resolveTargetXRDIdentity(compDoc, xrdDocs, false)
+	if opts.BaseBlueprint != nil && !baseBlueprintMatchesXRD(opts.BaseBlueprint, targetGroup, targetKind) {
+		opts.BaseBlueprint = nil
+	}
+
 	bp := &blueprint.Blueprint{
 		APIVersion: blueprint.APIVersion,
 		Kind:       blueprint.Kind,
@@ -705,7 +710,8 @@ func adoptXRDComplement(xrdDoc map[string]any, opts Options, report *LossReport)
 
 	names, _ := spec["names"].(map[string]any)
 	xrdKind, _ := names["kind"].(string)
-	if opts.BaseBlueprint.Spec.XRD.Kind != "" && xrdKind != "" && !strings.EqualFold(opts.BaseBlueprint.Spec.XRD.Kind, xrdKind) {
+	xrdGroup, _ := spec["group"].(string)
+	if !baseBlueprintMatchesXRD(opts.BaseBlueprint, xrdGroup, xrdKind) {
 		return nil, nil, fmt.Errorf("no Composition document found in manifest")
 	}
 
@@ -772,6 +778,74 @@ func adoptXRDComplement(xrdDoc map[string]any, opts Options, report *LossReport)
 	}
 
 	return &bp, report, nil
+}
+
+func baseBlueprintMatchesXRD(baseBP *blueprint.Blueprint, group, kind string) bool {
+	if baseBP == nil {
+		return false
+	}
+	if baseBP.Spec.XRD.Kind != "" && kind != "" && !strings.EqualFold(baseBP.Spec.XRD.Kind, kind) {
+		return false
+	}
+	if baseBP.Spec.XRD.Group != "" && group != "" && !strings.EqualFold(baseBP.Spec.XRD.Group, group) {
+		return false
+	}
+	return true
+}
+
+func resolveTargetXRDIdentity(compDoc map[string]any, xrdDocs []map[string]any, fallbackXRD bool) (string, string) {
+	var group, kind string
+	if spec, ok := compDoc["spec"].(map[string]any); ok {
+		if ctr, ok := spec["compositeTypeRef"].(map[string]any); ok {
+			kind, _ = ctr["kind"].(string)
+			if av, ok := ctr["apiVersion"].(string); ok {
+				if parts := strings.Split(av, "/"); len(parts) == 2 {
+					group = parts[0]
+				}
+			}
+		}
+	}
+
+	if group == "" || kind == "" {
+		var xrdDoc map[string]any
+		if kind != "" {
+			for _, xd := range xrdDocs {
+				if xSpec, ok := xd["spec"].(map[string]any); ok {
+					if names, ok := xSpec["names"].(map[string]any); ok {
+						if xrdKind, _ := names["kind"].(string); xrdKind != "" && strings.EqualFold(xrdKind, kind) {
+							xrdDoc = xd
+							break
+						}
+					}
+				}
+			}
+		}
+		if xrdDoc == nil && fallbackXRD && len(xrdDocs) > 0 {
+			xrdDoc = xrdDocs[0]
+		}
+		if xrdDoc != nil {
+			if xSpec, ok := xrdDoc["spec"].(map[string]any); ok {
+				var xrdKind string
+				if names, ok := xSpec["names"].(map[string]any); ok {
+					xrdKind, _ = names["kind"].(string)
+				}
+				if kind == "" && xrdKind != "" {
+					kind = xrdKind
+				}
+				if group == "" && (xrdKind == "" || strings.EqualFold(xrdKind, kind)) {
+					group, _ = xSpec["group"].(string)
+				}
+			}
+		}
+	}
+
+	if kind == "" {
+		kind = "XComposite"
+	}
+	if group == "" {
+		group = "example.org"
+	}
+	return group, kind
 }
 
 // splitYAML splits a multi-document YAML stream into individual maps.

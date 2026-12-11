@@ -182,6 +182,11 @@ func AdoptTree(dirPath string, opts Options) (*blueprint.Blueprint, *LossReport,
 		compDoc = compDocs[0]
 	}
 
+	targetGroup, targetKind := resolveTargetXRDIdentity(compDoc, xrdDocs, true)
+	if opts.BaseBlueprint != nil && !baseBlueprintMatchesXRD(opts.BaseBlueprint, targetGroup, targetKind) {
+		opts.BaseBlueprint = nil
+	}
+
 	bp := &blueprint.Blueprint{
 		APIVersion: blueprint.APIVersion,
 		Kind:       blueprint.Kind,
