@@ -3841,15 +3841,9 @@ func normalizeLoopedMetadataName(res *blueprint.Resource, nameMapping map[string
 			}
 			return
 		}
-		if srcRes, targetKind, targetField, ok := matchObservedStatus(wrapped); ok {
-			if nameMapping != nil && nameMapping[srcRes] != "" {
-				srcRes = nameMapping[srcRes]
-			}
-			if !(targetKind == "metadata" && targetField != "name") {
-				res.Fields["metadata.name"] = blueprint.Field{From: "resources." + srcRes + "." + targetKind + "." + targetField}
-				return
-			}
-		}
+		// Observed resource refs in looped metadata.name printf expressions are
+		// deferred to resolveResourceRefs after all resources and nameMapping
+		// are finalized.
 	}
 	if m := reLoopedRawSuffix.FindStringSubmatch(trimmed); len(m) >= 2 {
 		prefix := strings.TrimSpace(m[1])
@@ -5047,24 +5041,6 @@ func resourceFromMap(m map[string]any, opts Options, placeholders []string, repo
 							report.Record(fmt.Sprintf("resource.%s.annotations[%s]", res.Name, rawK), "invalid environment reference")
 						}
 					}
-				} else if srcRes, targetKind, targetField, ok := matchObservedStatus(trimmed); ok {
-					if nameMapping != nil && nameMapping[srcRes] != "" {
-						srcRes = nameMapping[srcRes]
-					}
-					var fromPath string
-					if strings.HasPrefix(targetKind, "status") {
-						field := targetField
-						if !strings.HasPrefix(field, "atProvider.") && (strings.HasSuffix(targetKind, "atProvider") || targetKind == "status.atProvider") {
-							field = "atProvider." + field
-						}
-						fromPath = "resources." + srcRes + ".status." + field
-						res.Annotations[rawK] = blueprint.Field{From: fromPath}
-					} else if targetField == "name" {
-						fromPath = "resources." + srcRes + ".metadata.name"
-						res.Annotations[rawK] = blueprint.Field{From: fromPath}
-					} else {
-						res.Annotations[rawK] = blueprint.Field{Raw: rawStr}
-					}
 				} else if matchCompositeMetadataName(trimmed) {
 					res.Annotations[rawK] = blueprint.Field{From: blueprint.CompositeMetadataNameRef}
 				} else if tmplName := matchTemplateInclude(rawStr); tmplName != "" {
@@ -5550,15 +5526,6 @@ func extractFields(prefix string, obj map[string]any, out map[string]blueprint.F
 						report.Record(fmt.Sprintf("resource.%s.fields.%s", resName, path), "invalid environment reference")
 					}
 				}
-			} else if srcRes, targetKind, targetField, ok := matchObservedStatus(trimmed); ok {
-				if nameMapping != nil && nameMapping[srcRes] != "" {
-					srcRes = nameMapping[srcRes]
-				}
-				if targetKind == "metadata" && targetField != "name" {
-					out[path] = blueprint.Field{Raw: rawStr}
-				} else {
-					out[path] = blueprint.Field{From: "resources." + srcRes + "." + targetKind + "." + targetField}
-				}
 			} else if matchCompositeMetadataName(trimmed) {
 				out[path] = blueprint.Field{From: blueprint.CompositeMetadataNameRef}
 			} else if tmplName := matchTemplateInclude(rawStr); tmplName != "" && !isNative {
@@ -5615,15 +5582,6 @@ func extractFields(prefix string, obj map[string]any, out map[string]blueprint.F
 							} else {
 								report.Record(fmt.Sprintf("resource.%s.fields.%s", resName, elemPath), "invalid environment reference")
 							}
-						}
-					} else if srcRes, targetKind, targetField, ok := matchObservedStatus(trimmed); ok {
-						if nameMapping != nil && nameMapping[srcRes] != "" {
-							srcRes = nameMapping[srcRes]
-						}
-						if targetKind == "metadata" && targetField != "name" {
-							out[elemPath] = blueprint.Field{Raw: rawStr}
-						} else {
-							out[elemPath] = blueprint.Field{From: "resources." + srcRes + "." + targetKind + "." + targetField}
 						}
 					} else if matchCompositeMetadataName(trimmed) {
 						out[elemPath] = blueprint.Field{From: blueprint.CompositeMetadataNameRef}
@@ -5837,17 +5795,29 @@ func rewriteStatusMapReferences(params map[string]blueprint.Parameter, nameMappi
 }
 
 // resolveResourceRefs promotes raw {{ $xr }}-<suffix> / printf "%s-<suffix>" $xr,
-// CF-525 ternary metadata.name fallback expressions, and looped
+// CF-525 ternary metadata.name fallback expressions, looped
 // {{ printf "%s-<suffix>-%d" $xr $i }} / {{ printf "%s-%d" (ternary ...) $i }}
-// on metadata.name into resources.<name>.metadata.name wires only when <suffix>
-// resolves to a distinct, unlooped composed resource in the blueprint (and, for
-// ternary fallbacks, the target resource's metadata.name matches the wire);
-// otherwise the raw expression is preserved.
+// on metadata.name, and {{ .observed.resources.<name>.resource.... }}
+// expressions (including inside looped metadata.name printf) into
+// resources.<name>.* wires only when the target resolves to a distinct,
+// unlooped composed resource in the blueprint and the resulting wire passes
+// blueprint validation; otherwise the raw expression is preserved.
 func resolveResourceRefs(bp *blueprint.Blueprint, nameMapping map[string]string) {
 	if bp == nil || len(bp.Spec.Resources) == 0 {
 		return
 	}
-	resolveFieldMap := func(r *blueprint.Resource, fields map[string]blueprint.Field, allowLoopedMeta bool) {
+	resolveObservedMap := func(r *blueprint.Resource, fields map[string]blueprint.Field, allowLoopedMeta bool) {
+		for k, f := range fields {
+			if f.Raw == "" || f.From != "" {
+				continue
+			}
+			isLoopedMeta := allowLoopedMeta && r.ForEach != "" && k == "metadata.name"
+			if wire, ok := resolveObservedResourceWire(bp, r, f.Raw, isLoopedMeta, nameMapping); ok {
+				fields[k] = blueprint.Field{From: wire}
+			}
+		}
+	}
+	resolveXRRefMap := func(r *blueprint.Resource, fields map[string]blueprint.Field, allowLoopedMeta bool) {
 		for k, f := range fields {
 			if f.Raw == "" || f.From != "" {
 				continue
@@ -5859,10 +5829,7 @@ func resolveResourceRefs(bp *blueprint.Blueprint, nameMapping map[string]string)
 			if srcRes == "" {
 				continue
 			}
-			if nameMapping != nil && nameMapping[srcRes] != "" {
-				srcRes = nameMapping[srcRes]
-			}
-			decl := bp.ResourceNamed(srcRes)
+			decl := resolveTargetResource(bp, srcRes, nameMapping)
 			if decl == nil || decl.Name == r.Name || decl.ForEach != "" {
 				continue
 			}
@@ -5874,9 +5841,65 @@ func resolveResourceRefs(bp *blueprint.Blueprint, nameMapping map[string]string)
 	}
 	for i := range bp.Spec.Resources {
 		r := &bp.Spec.Resources[i]
-		resolveFieldMap(r, r.Fields, true)
-		resolveFieldMap(r, r.Annotations, false)
+		resolveObservedMap(r, r.Fields, true)
+		resolveObservedMap(r, r.Annotations, false)
 	}
+	for i := range bp.Spec.Resources {
+		r := &bp.Spec.Resources[i]
+		resolveXRRefMap(r, r.Fields, true)
+		resolveXRRefMap(r, r.Annotations, false)
+	}
+}
+
+func resolveTargetResource(bp *blueprint.Blueprint, srcRes string, nameMapping map[string]string) *blueprint.Resource {
+	if bp == nil || srcRes == "" {
+		return nil
+	}
+	if nameMapping != nil && nameMapping[srcRes] != "" {
+		srcRes = nameMapping[srcRes]
+	}
+	if decl := bp.ResourceNamed(srcRes); decl != nil {
+		return decl
+	}
+	if norm := normalizeDNSLabel(srcRes); norm != srcRes {
+		return bp.ResourceNamed(norm)
+	}
+	return nil
+}
+
+func resolveObservedResourceWire(bp *blueprint.Blueprint, owner *blueprint.Resource, raw string, allowLoopedMeta bool, nameMapping map[string]string) (string, bool) {
+	srcRes, targetKind, targetField, ok := matchObservedStatus(raw)
+	if !ok && allowLoopedMeta {
+		if m := reLoopedPrintfMeta.FindStringSubmatch(strings.TrimSpace(raw)); len(m) >= 2 {
+			srcRes, targetKind, targetField, ok = matchObservedStatus("{{ " + strings.TrimSpace(m[1]) + " }}")
+		}
+	}
+	if !ok {
+		return "", false
+	}
+	if targetKind == "metadata" && targetField != "name" {
+		return "", false
+	}
+	decl := resolveTargetResource(bp, srcRes, nameMapping)
+	if decl == nil || decl.Name == owner.Name || decl.ForEach != "" {
+		return "", false
+	}
+	wire := "resources." + decl.Name + "." + targetKind + "." + targetField
+	ref, err := blueprint.ParseFrom(wire)
+	if err != nil || ref.Resource == "" {
+		return "", false
+	}
+	if !ref.IsMetadataName() {
+		if targetKind != "status" && targetKind != "status.atProvider" {
+			return "", false
+		}
+		for _, seg := range ref.StatusPath {
+			if !paramNameRE.MatchString(seg) {
+				return "", false
+			}
+		}
+	}
+	return wire, true
 }
 
 func resourceMetadataMatchesWire(bp *blueprint.Blueprint, decl *blueprint.Resource, wireFrom string, nameMapping map[string]string, visited map[string]bool) bool {
