@@ -73,6 +73,42 @@ jobs:
           docker pull xpkg.upbound.io/crossplane-contrib/function-go-templating:v0.12.0 || true
           docker pull xpkg.upbound.io/crossplane-contrib/function-auto-ready:v0.5.0 || true
       - run: npm ci
+      - name: Repair empty apt Ubuntu sources (actions/runner-images#15501)
+        run: |
+          has_ubuntu_sources=0
+          for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+            [ -s "$f" ] || continue
+            if grep -qE '^deb .*ubuntu\.com|^URIs:.*(ubuntu\.com|apt-mirrors\.txt)' "$f"; then
+              has_ubuntu_sources=1
+              break
+            fi
+          done
+          if [ "$has_ubuntu_sources" -eq 0 ]; then
+            codename="$(. /etc/os-release && printf '%s' "${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}")"
+            if [ -z "$codename" ]; then
+              echo "failed to determine Ubuntu codename from /etc/os-release" >&2
+              exit 1
+            fi
+            if [ -s /etc/apt/apt-mirrors.txt ]; then
+              archive_uri="mirror+file:/etc/apt/apt-mirrors.txt"
+            else
+              archive_uri="http://archive.ubuntu.com/ubuntu/"
+            fi
+            sudo mkdir -p /etc/apt/sources.list.d
+            sudo tee /etc/apt/sources.list.d/ubuntu.sources >/dev/null <<EOF
+          Types: deb
+          URIs: ${archive_uri}
+          Suites: ${codename} ${codename}-updates ${codename}-backports
+          Components: main universe restricted multiverse
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+          Types: deb
+          URIs: http://security.ubuntu.com/ubuntu/
+          Suites: ${codename}-security
+          Components: main universe restricted multiverse
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          EOF
+          fi
       - run: npx playwright install --with-deps chromium
       - run: make test-e2e
 
