@@ -850,9 +850,9 @@ svg.wires path.wire-selected{stroke-width:3.75;stroke:var(--warn, #f59e0b) !impo
   display:flex;align-items:center;gap:8px;margin-bottom:6px;
 }
 .example-icon{
-  width:22px;height:22px;border-radius:4px;display:flex;align-items:center;justify-content:center;
+  min-width:22px;height:22px;padding:0 5px;border-radius:4px;display:flex;align-items:center;justify-content:center;
   font-family:var(--cond);font-size:10px;font-weight:700;letter-spacing:.05em;color:#fff;
-  flex:0 0 auto;
+  white-space:nowrap;flex:0 0 auto;
 }
 .example-title{font-size:12.5px;font-weight:600;color:var(--ink);line-height:1.3}
 .example-desc{
