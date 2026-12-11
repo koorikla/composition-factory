@@ -2081,7 +2081,7 @@ export function scaffoldResourceFields(res, flds) {
       if (fields[anc]) return;
     }
 
-    if (f.default !== undefined && f.default !== null) {
+    if (f.default !== undefined && f.default !== null && f.default !== "") {
       if (typeof f.default === "object") {
         fields[f.path] = { raw: JSON.stringify(f.default) };
       } else {
