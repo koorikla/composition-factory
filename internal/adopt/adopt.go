@@ -1099,47 +1099,72 @@ func parseOpenAPISpec(openAPI map[string]any, bp *blueprint.Blueprint, report *L
 	if !ok {
 		return
 	}
-	specProp, ok := props["spec"].(map[string]any)
-	if !ok {
-		return
-	}
-	specSubProps, ok := specProp["properties"].(map[string]any)
-	if !ok {
-		return
-	}
+	if specProp, ok := props["spec"].(map[string]any); ok {
+		if specSubProps, ok := specProp["properties"].(map[string]any); ok {
+			reqSet := make(map[string]bool)
+			collectRequired(specProp, reqSet)
 
-	reqSet := make(map[string]bool)
-	collectRequired(specProp, reqSet)
+			var paramMap map[string]any
+			if paramsObj, ok := specSubProps["parameters"].(map[string]any); ok && paramsObj["properties"] != nil {
+				// Classic style: spec.properties.parameters.properties
+				collectRequired(paramsObj, reqSet)
+				paramMap, _ = paramsObj["properties"].(map[string]any)
+			} else {
+				// Flat style (Crossplane v2 / cf style): spec.properties
+				paramMap = specSubProps
+			}
 
-	var paramMap map[string]any
-	if paramsObj, ok := specSubProps["parameters"].(map[string]any); ok && paramsObj["properties"] != nil {
-		// Classic style: spec.properties.parameters.properties
-		collectRequired(paramsObj, reqSet)
-		paramMap, _ = paramsObj["properties"].(map[string]any)
-	} else {
-		// Flat style (Crossplane v2 / cf style): spec.properties
-		paramMap = specSubProps
-	}
-
-	if paramMap == nil {
-		return
-	}
-
-	for pName, pVal := range paramMap {
-		if pName == "parameters" {
-			continue
+			for pName, pVal := range paramMap {
+				if pName == "parameters" {
+					continue
+				}
+				pObj, ok := pVal.(map[string]any)
+				if !ok {
+					continue
+				}
+				if !isValidParamIdentifier(pName) {
+					report.Record("xrd.parameters."+pName, "invalid parameter name (must be camelCase and not a YAML keyword)")
+					continue
+				}
+				param, ok := parseParameter(pName, pObj, reqSet[pName], report, "xrd.parameters."+pName)
+				if ok {
+					bp.Spec.XRD.Parameters[pName] = param
+				}
+			}
 		}
-		pObj, ok := pVal.(map[string]any)
-		if !ok {
-			continue
-		}
-		if !isValidParamIdentifier(pName) {
-			report.Record("xrd.parameters."+pName, "invalid parameter name (must be camelCase and not a YAML keyword)")
-			continue
-		}
-		param, ok := parseParameter(pName, pObj, reqSet[pName], report, "xrd.parameters."+pName)
-		if ok {
-			bp.Spec.XRD.Parameters[pName] = param
+	}
+
+	if statusProp, ok := props["status"].(map[string]any); ok {
+		if statusSubProps, ok := statusProp["properties"].(map[string]any); ok {
+			statusReqSet := make(map[string]bool)
+			collectRequired(statusProp, statusReqSet)
+
+			sNames := make([]string, 0, len(statusSubProps))
+			for sName := range statusSubProps {
+				sNames = append(sNames, sName)
+			}
+			sort.Strings(sNames)
+
+			for _, sName := range sNames {
+				sObj, ok := statusSubProps[sName].(map[string]any)
+				if !ok {
+					continue
+				}
+				if !isValidStatusIdentifier(sName) {
+					report.Record("xrd.status."+sName, "invalid status field name (must be camelCase and not a YAML keyword)")
+					continue
+				}
+				sp, ok := parseParameter(sName, sObj, statusReqSet[sName], report, "xrd.status."+sName)
+				if ok {
+					if bp.Spec.XRD.Status == nil {
+						bp.Spec.XRD.Status = make(map[string]blueprint.Parameter)
+					}
+					if existing, exists := bp.Spec.XRD.Status[sName]; exists {
+						sp = mergeStatusParamFromExisting(sp, existing)
+					}
+					bp.Spec.XRD.Status[sName] = sp
+				}
+			}
 		}
 	}
 }
@@ -3091,6 +3116,7 @@ func parseGoTemplateBodyWithTracker(tmpl string, bp *blueprint.Blueprint, opts O
 	}
 
 	initialResourceCount := len(bp.Spec.Resources)
+	recoveredCompositeStatus := false
 
 	// 1. Extract defines
 	defines := reDefine.FindAllStringSubmatch(tmpl, -1)
@@ -3375,6 +3401,11 @@ func parseGoTemplateBodyWithTracker(tmpl string, bp *blueprint.Blueprint, opts O
 		var chunkOrigNames []string
 		var chunkCompResNames []string
 		for _, doc := range docs {
+			if isCompositeXRDStatusDoc(doc, bp, placeholderTable) {
+				adoptCompositeStatusDoc(doc, bp, placeholderTable, report, nameMapping)
+				recoveredCompositeStatus = true
+				continue
+			}
 			ScrubDocument(doc, "", report)
 			res := resourceFromMap(doc, opts, placeholderTable, report, nameMapping, bp, tracker)
 			if res == nil {
@@ -3450,11 +3481,184 @@ func parseGoTemplateBodyWithTracker(tmpl string, bp *blueprint.Blueprint, opts O
 		}
 	}
 
-	if len(bp.Spec.Resources) == initialResourceCount && strings.TrimSpace(cleanTmpl) != "" {
+	if len(bp.Spec.Resources) == initialResourceCount && !recoveredCompositeStatus && strings.TrimSpace(cleanTmpl) != "" {
 		report.Record("template.body", "no resources could be recovered from template")
 	}
 
 	return nil
+}
+
+func isValidStatusIdentifier(name string) bool {
+	return !strings.Contains(name, ".") && paramNameRE.MatchString(name) && !yamlEnvelopeKeywords[strings.ToLower(name)]
+}
+
+func mergeStatusParamFromExisting(parsed, existing blueprint.Parameter) blueprint.Parameter {
+	if parsed.Type != "object" {
+		if existing.From != "" {
+			parsed.From = existing.From
+		}
+		return parsed
+	}
+	if len(parsed.Properties) > 0 && len(existing.Properties) > 0 {
+		for k, child := range parsed.Properties {
+			if exChild, ok := existing.Properties[k]; ok {
+				parsed.Properties[k] = mergeStatusParamFromExisting(child, exChild)
+			}
+		}
+	}
+	return parsed
+}
+
+func isCompositeXRDStatusDoc(doc map[string]any, bp *blueprint.Blueprint, placeholders []string) bool {
+	if doc == nil || bp == nil || bp.Spec.XRD.Kind == "" || bp.Spec.XRD.Group == "" || bp.Spec.XRD.Version == "" {
+		return false
+	}
+	docKind, _ := doc["kind"].(string)
+	if docKind != bp.Spec.XRD.Kind {
+		return false
+	}
+	docAPIVersion, _ := doc["apiVersion"].(string)
+	if docAPIVersion != bp.Spec.XRD.Group+"/"+bp.Spec.XRD.Version {
+		return false
+	}
+	if _, hasSpec := doc["spec"]; hasSpec {
+		return false
+	}
+	if meta, ok := doc["metadata"].(map[string]any); ok {
+		if anns, ok := meta["annotations"].(map[string]any); ok {
+			if _, ok := anns["crossplane.io/composition-resource-name"]; ok {
+				return false
+			}
+			if _, ok := anns["gotemplating.fn.crossplane.io/composition-resource-name"]; ok {
+				return false
+			}
+		}
+	}
+	if extractCompositionResourceName(doc, placeholders) != "" {
+		return false
+	}
+	statusMap, hasStatus := doc["status"].(map[string]any)
+	return hasStatus && statusMap != nil
+}
+
+func adoptCompositeStatusDoc(doc map[string]any, bp *blueprint.Blueprint, placeholders []string, report *LossReport, nameMapping map[string]string) {
+	if bp == nil {
+		return
+	}
+	statusMap, ok := doc["status"].(map[string]any)
+	if !ok || len(statusMap) == 0 {
+		return
+	}
+	if bp.Spec.XRD.Status == nil {
+		bp.Spec.XRD.Status = make(map[string]blueprint.Parameter)
+	}
+	extractCompositeStatusFields(statusMap, bp.Spec.XRD.Status, "xrd.status", placeholders, report, nameMapping)
+}
+
+func extractCompositeStatusFields(src map[string]any, dst map[string]blueprint.Parameter, pathPrefix string, placeholders []string, report *LossReport, nameMapping map[string]string) {
+	keys := make([]string, 0, len(src))
+	for k := range src {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	for _, k := range keys {
+		if rePlaceholder.MatchString(k) {
+			rawK := unmaskString(k, placeholders)
+			report.Record(pathPrefix+"."+rawK, "dynamic map key with template expression is not supported in blueprint")
+			continue
+		}
+		fieldPath := pathPrefix + "." + k
+		if !isValidStatusIdentifier(k) {
+			report.Record(fieldPath, "invalid status field name (must be camelCase and not a YAML keyword)")
+			continue
+		}
+
+		existing, hasExisting := dst[k]
+		switch val := src[k].(type) {
+		case map[string]any:
+			var param blueprint.Parameter
+			if hasExisting {
+				if existing.Type != "" && existing.Type != "object" {
+					report.Record(fieldPath, fmt.Sprintf("XRD status type %q conflicts with nested object in composition", existing.Type))
+				}
+				param = existing
+				param.Type = "object"
+				param.Default = ""
+				param.Enum = nil
+				param.From = ""
+				if param.Properties == nil {
+					param.Properties = make(map[string]blueprint.Parameter)
+				}
+			} else {
+				param = blueprint.Parameter{
+					Type:       "object",
+					Properties: make(map[string]blueprint.Parameter),
+				}
+			}
+			extractCompositeStatusFields(val, param.Properties, fieldPath+".properties", placeholders, report, nameMapping)
+			if len(param.Properties) > 0 || hasExisting {
+				dst[k] = param
+			}
+		case []any:
+			report.Record(fieldPath, "array status field is not supported in blueprint")
+		case string:
+			rawStr := unmaskString(val, placeholders)
+			if err := checkScalarClean(rawStr); err != nil {
+				report.Record(fieldPath, "contains newlines or control characters")
+				continue
+			}
+			trimmed := strings.TrimSpace(rawStr)
+			if strings.Contains(trimmed, "b64enc") {
+				report.Record(fieldPath, "base64 encoding in composite status is not supported in blueprint")
+				continue
+			}
+			srcRes, targetKind, targetField, ok := matchObservedStatus(trimmed)
+			if !ok {
+				report.Record(fieldPath, "unsupported composite status value (must reference a composed resource status as resources.<name>.status.<path>)")
+				continue
+			}
+			if targetKind != "status" && targetKind != "status.atProvider" {
+				report.Record(fieldPath, fmt.Sprintf("unsupported composite status reference %q (must reference resource status)", targetKind+"."+targetField))
+				continue
+			}
+			if nameMapping != nil && nameMapping[srcRes] != "" {
+				srcRes = nameMapping[srcRes]
+			}
+			statusPath := targetField
+			if targetKind == "status.atProvider" {
+				statusPath = "atProvider." + targetField
+			}
+			validSegs := true
+			for _, seg := range strings.Split(statusPath, ".") {
+				if !paramNameRE.MatchString(seg) {
+					validSegs = false
+					break
+				}
+			}
+			if !validSegs {
+				report.Record(fieldPath, fmt.Sprintf("status path %q contains segment not supported in blueprint status wire", statusPath))
+				continue
+			}
+
+			from := "resources." + srcRes + ".status." + statusPath
+			if hasExisting && existing.Type != "" && existing.Type != "object" {
+				existing.From = from
+				dst[k] = existing
+			} else {
+				inferredType := ""
+				if reEvidenceQuote.MatchString(trimmed) {
+					inferredType = "string"
+				}
+				dst[k] = blueprint.Parameter{
+					Type: inferredType,
+					From: from,
+				}
+			}
+		default:
+			report.Record(fieldPath, "static literal value in composite status is not supported in blueprint (must reference a composed resource status)")
+		}
+	}
 }
 
 type indexedLine struct {
@@ -5614,7 +5818,22 @@ func rewriteStatusReferences(bp *blueprint.Blueprint, nameMapping map[string]str
 			bp.Spec.Templates[tName] = body
 		}
 	}
+	if len(bp.Spec.XRD.Status) > 0 {
+		rewriteStatusMapReferences(bp.Spec.XRD.Status, nameMapping)
+	}
 	resolveResourceRefs(bp, nameMapping)
+}
+
+func rewriteStatusMapReferences(params map[string]blueprint.Parameter, nameMapping map[string]string) {
+	for k, p := range params {
+		if p.From != "" {
+			p.From = rewriteFromWire(p.From, nameMapping)
+		}
+		if len(p.Properties) > 0 {
+			rewriteStatusMapReferences(p.Properties, nameMapping)
+		}
+		params[k] = p
+	}
 }
 
 // resolveResourceRefs promotes raw {{ $xr }}-<suffix> / printf "%s-<suffix>" $xr,
@@ -5839,8 +6058,155 @@ func collectSources(bp *blueprint.Blueprint, defaultRef string) {
 	bp.Spec.Sources = newSources
 }
 
+var scalarXRDStatusTypes = map[string]bool{
+	"string":  true,
+	"integer": true,
+	"number":  true,
+	"boolean": true,
+}
+
+func resolveXRDStatusFieldTypes(bp *blueprint.Blueprint, store *cache.Store, baseBP *blueprint.Blueprint, report *LossReport) {
+	if bp == nil || len(bp.Spec.XRD.Status) == 0 {
+		return
+	}
+
+	var allCRDs []schema.CRD
+	allCRDsLoaded := false
+	getAllCRDs := func() []schema.CRD {
+		if allCRDsLoaded {
+			return allCRDs
+		}
+		allCRDsLoaded = true
+		if store != nil {
+			for _, s := range bp.Spec.Sources {
+				if s.Provider != "" {
+					if got, err := store.Load(s.Provider); err == nil {
+						allCRDs = append(allCRDs, got...)
+					}
+				}
+			}
+			if list, err := store.List(); err == nil {
+				for _, ref := range list {
+					if got, err := store.Load(ref); err == nil {
+						allCRDs = append(allCRDs, got...)
+					}
+				}
+			}
+		}
+		if native, err := k8s.Kinds(); err == nil {
+			allCRDs = append(allCRDs, native...)
+		}
+		return allCRDs
+	}
+
+	wantNamespaced := bp.Spec.XRD.Scope == "Namespaced" || bp.Spec.XRD.Scope == ""
+	statusLeavesCache := make(map[string]map[string]string)
+
+	lookupStatusLeafType := func(resName, statusPath string) string {
+		if m, ok := statusLeavesCache[resName]; ok {
+			return m[statusPath]
+		}
+		src := bp.ResourceNamed(resName)
+		if src == nil {
+			statusLeavesCache[resName] = nil
+			return ""
+		}
+		var crd *schema.CRD
+		if store != nil && src.Provider != "" && src.Provider != blueprint.NativeProvider && !strings.HasSuffix(src.Provider, ".yaml") && !strings.HasSuffix(src.Provider, ".yml") {
+			if got, err := store.Load(src.Provider); err == nil {
+				crd = resolveResourceCRD(got, *src, wantNamespaced)
+			}
+		}
+		if crd == nil {
+			crd = resolveResourceCRD(getAllCRDs(), *src, wantNamespaced)
+		}
+		if crd == nil {
+			statusLeavesCache[resName] = nil
+			return ""
+		}
+		nodes, err := crd.Status()
+		if err != nil || len(nodes) == 0 {
+			statusLeavesCache[resName] = nil
+			return ""
+		}
+		leaves := schema.Leaves(nodes, "")
+		leafTypes := make(map[string]string, len(leaves))
+		for _, l := range leaves {
+			if l.Node != nil && l.Node.Type != "" {
+				leafTypes[l.Path] = l.Node.Type
+			}
+		}
+		statusLeavesCache[resName] = leafTypes
+		return leafTypes[statusPath]
+	}
+
+	var resolveMap func(params map[string]blueprint.Parameter, baseParams map[string]blueprint.Parameter, pathPrefix string)
+	resolveMap = func(params map[string]blueprint.Parameter, baseParams map[string]blueprint.Parameter, pathPrefix string) {
+		names := make([]string, 0, len(params))
+		for n := range params {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		for _, n := range names {
+			p := params[n]
+			fieldPath := pathPrefix + "." + n
+			var baseP *blueprint.Parameter
+			if baseParams != nil {
+				if bpVal, ok := baseParams[n]; ok {
+					baseP = &bpVal
+				}
+			}
+			if p.Type == "object" {
+				if len(p.Properties) > 0 {
+					var baseProps map[string]blueprint.Parameter
+					if baseP != nil {
+						baseProps = baseP.Properties
+					}
+					resolveMap(p.Properties, baseProps, fieldPath+".properties")
+					params[n] = p
+				}
+				continue
+			}
+			if p.Type != "" {
+				continue
+			}
+			var schemaType string
+			if p.From != "" {
+				if resName, statusPath, ok := blueprint.StatusRef(p.From); ok {
+					schemaType = lookupStatusLeafType(resName, statusPath)
+				}
+			}
+			switch {
+			case scalarXRDStatusTypes[schemaType]:
+				p.Type = schemaType
+				if baseP != nil && isCompatibleScalar(schemaType, baseP.Type) {
+					p.Type = baseP.Type
+				}
+			case baseP != nil && scalarXRDStatusTypes[baseP.Type]:
+				p.Type = baseP.Type
+			default:
+				p.Type = "string"
+				if report != nil {
+					report.Record(fieldPath, "type (rendered unquoted, so it is not a string; written as string until the XRD or the CRD schema says which scalar it is)")
+				}
+			}
+			params[n] = p
+		}
+	}
+
+	var baseStatus map[string]blueprint.Parameter
+	if baseBP != nil {
+		baseStatus = baseBP.Spec.XRD.Status
+	}
+	resolveMap(bp.Spec.XRD.Status, baseStatus, "xrd.status")
+}
+
 func pruneUnknownForProviderFields(bp *blueprint.Blueprint, opts Options, report *LossReport) {
-	if bp == nil || opts.Store == nil {
+	if bp == nil {
+		return
+	}
+	resolveXRDStatusFieldTypes(bp, opts.Store, opts.BaseBlueprint, report)
+	if opts.Store == nil {
 		return
 	}
 	wantNamespaced := bp.Spec.XRD.Scope == "Namespaced" || bp.Spec.XRD.Scope == ""
