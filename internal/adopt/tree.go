@@ -182,7 +182,7 @@ func AdoptTree(dirPath string, opts Options) (*blueprint.Blueprint, *LossReport,
 		compDoc = compDocs[0]
 	}
 
-	targetGroup, targetKind := resolveTargetXRDIdentity(compDoc, xrdDocs)
+	targetGroup, targetKind := resolveTargetXRDIdentity(compDoc, xrdDocs, true)
 	if opts.BaseBlueprint != nil && !baseBlueprintMatchesXRD(opts.BaseBlueprint, targetGroup, targetKind) {
 		opts.BaseBlueprint = nil
 	}
@@ -344,7 +344,24 @@ func AdoptTree(dirPath string, opts Options) (*blueprint.Blueprint, *LossReport,
 	}
 
 	// 3. Process XRD definitions matching compositeTypeRef
-	matchedXRD := matchXRDForCompositeType(xrdDocs, bp.Spec.XRD.Group, bp.Spec.XRD.Kind, report)
+	var matchedXRD map[string]any
+	if len(xrdDocs) == 1 {
+		matchedXRD = xrdDocs[0]
+	} else if len(xrdDocs) > 1 {
+		for _, xd := range xrdDocs {
+			if xSpec, ok := xd["spec"].(map[string]any); ok {
+				if names, ok := xSpec["names"].(map[string]any); ok {
+					if k, _ := names["kind"].(string); k != "" && k == bp.Spec.XRD.Kind {
+						matchedXRD = xd
+						break
+					}
+				}
+			}
+		}
+		if matchedXRD == nil {
+			matchedXRD = xrdDocs[0]
+		}
+	}
 	if matchedXRD != nil {
 		parseXRDDoc(matchedXRD, bp, report)
 	}
@@ -358,7 +375,7 @@ func AdoptTree(dirPath string, opts Options) (*blueprint.Blueprint, *LossReport,
 	nameMapping := make(map[string]string)
 	if spec != nil {
 		if pipeline, ok := spec["pipeline"].([]any); ok && len(pipeline) > 0 {
-			if err := parsePipelineComposition(pipeline, bp, opts, report, nameMapping, matchedXRD != nil); err != nil {
+			if err := parsePipelineComposition(pipeline, bp, opts, report, nameMapping, len(xrdDocs) > 0); err != nil {
 				return nil, nil, err
 			}
 		} else if resources, ok := spec["resources"].([]any); ok && len(resources) > 0 {
@@ -405,7 +422,7 @@ func AdoptTree(dirPath string, opts Options) (*blueprint.Blueprint, *LossReport,
 	}
 	synthesized := map[string]bool{}
 	if bp.Spec.XRD.Scope == "Namespaced" && bp.HasManagedResources() {
-		if matchedXRD == nil {
+		if len(xrdDocs) == 0 {
 			bp.Spec.XRD.Parameters["providerName"] = blueprint.Parameter{
 				Type:        "string",
 				Required:    true,
@@ -429,13 +446,13 @@ func AdoptTree(dirPath string, opts Options) (*blueprint.Blueprint, *LossReport,
 
 	pruneUnknownForProviderFields(bp, opts, report)
 
-	if matchedXRD == nil {
+	if len(xrdDocs) == 0 {
 		pruneOrphanedParameters(bp, opts.BaseBlueprint, report)
 	}
 
-	// No matching XRD in the tree: the parameters were inferred from their uses in the
+	// No XRD in the tree: the parameters were inferred from their uses in the
 	// Compositions. Settle what they prove and name the rest as lost.
-	if matchedXRD == nil {
+	if len(xrdDocs) == 0 {
 		applyXRDlessEvidence(bp, []map[string]any{compDoc}, synthesized, report, opts.BaseBlueprint, opts.Store)
 	}
 

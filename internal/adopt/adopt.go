@@ -386,7 +386,7 @@ func Adopt(manifest []byte, opts Options) (*blueprint.Blueprint, *LossReport, er
 		compDoc = compDocs[0]
 	}
 
-	targetGroup, targetKind := resolveTargetXRDIdentity(compDoc, xrdDocs)
+	targetGroup, targetKind := resolveTargetXRDIdentity(compDoc, xrdDocs, false)
 	if opts.BaseBlueprint != nil && !baseBlueprintMatchesXRD(opts.BaseBlueprint, targetGroup, targetKind) {
 		opts.BaseBlueprint = nil
 	}
@@ -529,8 +529,33 @@ func Adopt(manifest []byte, opts Options) (*blueprint.Blueprint, *LossReport, er
 		}
 	}
 
-	// 3. Match CompositeResourceDefinition documents against the Composition's group and kind
-	xrdDoc := matchXRDForCompositeType(xrdDocs, bp.Spec.XRD.Group, bp.Spec.XRD.Kind, report)
+	// 3. Match CompositeResourceDefinition documents against the Composition's kind
+	var xrdDoc map[string]any
+	var unmatchedXRDs []map[string]any
+	for _, xd := range xrdDocs {
+		var xrdKind string
+		if xSpec, ok := xd["spec"].(map[string]any); ok {
+			if names, ok := xSpec["names"].(map[string]any); ok {
+				xrdKind, _ = names["kind"].(string)
+			}
+		}
+		if xrdDoc == nil && xrdKind != "" && bp.Spec.XRD.Kind != "" && (xrdKind == bp.Spec.XRD.Kind || strings.EqualFold(xrdKind, bp.Spec.XRD.Kind)) {
+			xrdDoc = xd
+		} else {
+			unmatchedXRDs = append(unmatchedXRDs, xd)
+		}
+	}
+	for _, xd := range unmatchedXRDs {
+		name := ""
+		if meta, ok := xd["metadata"].(map[string]any); ok {
+			name, _ = meta["name"].(string)
+		}
+		target := "manifest.CompositeResourceDefinition"
+		if name != "" {
+			target = fmt.Sprintf("manifest.CompositeResourceDefinition/%s", name)
+		}
+		report.Record(target, "unmatched XRD omitted from blueprint adoption")
+	}
 	if xrdDoc != nil {
 		parseXRDDoc(xrdDoc, bp, report)
 	}
@@ -768,71 +793,7 @@ func baseBlueprintMatchesXRD(baseBP *blueprint.Blueprint, group, kind string) bo
 	return true
 }
 
-func xrdDocGroupAndKind(xd map[string]any) (group, kind string) {
-	if xSpec, ok := xd["spec"].(map[string]any); ok {
-		group, _ = xSpec["group"].(string)
-		if names, ok := xSpec["names"].(map[string]any); ok {
-			kind, _ = names["kind"].(string)
-		}
-	}
-	return group, kind
-}
-
-func xrdMatchesCompositeType(xrdGroup, xrdKind, targetGroup, targetKind string) bool {
-	if xrdKind == "" || targetKind == "" {
-		return false
-	}
-	if !strings.EqualFold(xrdKind, targetKind) {
-		return false
-	}
-	if xrdGroup != "" && targetGroup != "" && !strings.EqualFold(xrdGroup, targetGroup) {
-		return false
-	}
-	return true
-}
-
-func matchXRDForCompositeType(xrdDocs []map[string]any, targetGroup, targetKind string, report *LossReport) map[string]any {
-	matchedIdx := -1
-	fallbackIdx := -1
-	for i, xd := range xrdDocs {
-		xrdGroup, xrdKind := xrdDocGroupAndKind(xd)
-		if !xrdMatchesCompositeType(xrdGroup, xrdKind, targetGroup, targetKind) {
-			continue
-		}
-		if targetGroup != "" && xrdGroup != "" {
-			matchedIdx = i
-			break
-		}
-		if fallbackIdx == -1 {
-			fallbackIdx = i
-		}
-	}
-	if matchedIdx == -1 {
-		matchedIdx = fallbackIdx
-	}
-	if report != nil {
-		for i, xd := range xrdDocs {
-			if i == matchedIdx {
-				continue
-			}
-			name := ""
-			if meta, ok := xd["metadata"].(map[string]any); ok {
-				name, _ = meta["name"].(string)
-			}
-			target := "manifest.CompositeResourceDefinition"
-			if name != "" {
-				target = fmt.Sprintf("manifest.CompositeResourceDefinition/%s", name)
-			}
-			report.Record(target, "unmatched XRD omitted from blueprint adoption")
-		}
-	}
-	if matchedIdx == -1 {
-		return nil
-	}
-	return xrdDocs[matchedIdx]
-}
-
-func resolveTargetXRDIdentity(compDoc map[string]any, xrdDocs []map[string]any) (string, string) {
+func resolveTargetXRDIdentity(compDoc map[string]any, xrdDocs []map[string]any, fallbackXRD bool) (string, string) {
 	var group, kind string
 	if spec, ok := compDoc["spec"].(map[string]any); ok {
 		if ctr, ok := spec["compositeTypeRef"].(map[string]any); ok {
@@ -846,13 +807,34 @@ func resolveTargetXRDIdentity(compDoc map[string]any, xrdDocs []map[string]any) 
 	}
 
 	if group == "" || kind == "" {
-		if xrdDoc := matchXRDForCompositeType(xrdDocs, group, kind, nil); xrdDoc != nil {
-			xrdGroup, xrdKind := xrdDocGroupAndKind(xrdDoc)
-			if kind == "" && xrdKind != "" {
-				kind = xrdKind
+		var xrdDoc map[string]any
+		if kind != "" {
+			for _, xd := range xrdDocs {
+				if xSpec, ok := xd["spec"].(map[string]any); ok {
+					if names, ok := xSpec["names"].(map[string]any); ok {
+						if xrdKind, _ := names["kind"].(string); xrdKind != "" && strings.EqualFold(xrdKind, kind) {
+							xrdDoc = xd
+							break
+						}
+					}
+				}
 			}
-			if group == "" && xrdGroup != "" {
-				group = xrdGroup
+		}
+		if xrdDoc == nil && fallbackXRD && len(xrdDocs) > 0 {
+			xrdDoc = xrdDocs[0]
+		}
+		if xrdDoc != nil {
+			if xSpec, ok := xrdDoc["spec"].(map[string]any); ok {
+				var xrdKind string
+				if names, ok := xSpec["names"].(map[string]any); ok {
+					xrdKind, _ = names["kind"].(string)
+				}
+				if kind == "" && xrdKind != "" {
+					kind = xrdKind
+				}
+				if group == "" && (xrdKind == "" || strings.EqualFold(xrdKind, kind)) {
+					group, _ = xSpec["group"].(string)
+				}
 			}
 		}
 	}
