@@ -4,6 +4,7 @@
  */
 
 import { fanOut } from "../../wires.js";
+import { isXRDParamRequired } from "../canvas/drag-to-wire.js";
 import { setAppLabel, setServiceSelector, clearServiceSelector } from "../../profiles.js";
 import { state } from "./state.js";
 import { insertSnippetIntoTextarea, triggerExpressionPreview } from "./preview.js";
@@ -738,15 +739,7 @@ export var pipeAttrs = {
 function isOptParamWire(fromVal, params) {
   if (!fromVal || typeof fromVal !== "string") return false;
   if (fromVal.indexOf("params.") !== 0) return false;
-  var pn = fromVal.slice(7);
-  var parts = pn.split(".");
-  var cur = params && params[parts[0]];
-  if (!cur) return false;
-  for (var i = 1; i < parts.length; i++) {
-    if (!cur.properties || !cur.properties[parts[i]]) return false;
-    cur = cur.properties[parts[i]];
-  }
-  return !cur.required;
+  return !isXRDParamRequired(params, fromVal.slice(7));
 }
 
 function syncWhenControls(rootEl, rn) {

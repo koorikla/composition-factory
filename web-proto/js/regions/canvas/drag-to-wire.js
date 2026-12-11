@@ -178,6 +178,55 @@ function hasSetFieldValue(f) {
   );
 }
 
+/**
+ * Return true when a parameter declaration guarantees presence in render
+ * (either required or carrying a non-empty default, matching internal/emit/plan.go).
+ * @param {any} p
+ * @returns {boolean}
+ */
+export function isParamNodePresent(p) {
+  return !!(p && (p.required || p.requiredChain || (p.default !== undefined && p.default !== null && String(p.default) !== "")));
+}
+
+/**
+ * Resolve a possibly dotted XRD parameter path (e.g. "reqObj.leaf") to its declaration.
+ * @param {Record<string, any>|null|undefined} params
+ * @param {string} paramPath
+ * @returns {any}
+ */
+export function resolveXRDParam(params, paramPath) {
+  if (!params || !paramPath) return null;
+  const parts = paramPath.split(".");
+  let cur = params[parts[0]];
+  if (!cur) return null;
+  for (let i = 1; i < parts.length; i++) {
+    if (!cur.properties || !cur.properties[parts[i]]) return null;
+    cur = cur.properties[parts[i]];
+  }
+  return cur;
+}
+
+/**
+ * Match internal/emit/plan.go isXRDParamRequired: true only when every segment
+ * along paramPath (top-level and any nested ancestors through leaf) is required or
+ * carries a non-empty default.
+ * @param {Record<string, any>|null|undefined} params
+ * @param {string} paramPath
+ * @returns {boolean}
+ */
+export function isXRDParamRequired(params, paramPath) {
+  if (!params || !paramPath) return false;
+  const parts = paramPath.split(".");
+  let cur = params[parts[0]];
+  if (!isParamNodePresent(cur)) return false;
+  for (let i = 1; i < parts.length; i++) {
+    if (!cur.properties || !cur.properties[parts[i]]) return false;
+    cur = cur.properties[parts[i]];
+    if (!isParamNodePresent(cur)) return false;
+  }
+  return true;
+}
+
 /** Match Inspector and canvas ports: requiredChain, or every ancestor branch is active. */
 export function isFieldEffectivelyRequired(f, res, isEnvelope = false) {
   if (!f) return false;
@@ -226,12 +275,15 @@ export function buildFieldPickerCandidates(specFields, envelopeFields, filter, c
     if (bpRes) res = bpRes;
   }
   const isSecret = res.kind === "Secret";
-  const paramObj = ctx.param || (
-    ctx.srcOwner === xrId && ctx.srcPath && ctx.blueprint && ctx.blueprint.spec &&
-    ctx.blueprint.spec.xrd && ctx.blueprint.spec.xrd.parameters &&
-    ctx.blueprint.spec.xrd.parameters[ctx.srcPath]
-  ) || null;
-  const isSrcParamReq = !!(paramObj && (paramObj.required || paramObj.requiredChain));
+  const xrdParams = ctx.blueprint && ctx.blueprint.spec && ctx.blueprint.spec.xrd && ctx.blueprint.spec.xrd.parameters;
+  let isSrcParamReq = false;
+  if (ctx.srcOwner === xrId) {
+    if (xrdParams && ctx.srcPath && (!ctx.param || ctx.srcPath.indexOf(".") !== -1 || xrdParams[ctx.srcPath])) {
+      isSrcParamReq = isXRDParamRequired(xrdParams, ctx.srcPath);
+    } else {
+      isSrcParamReq = isParamNodePresent(ctx.param);
+    }
+  }
 
   // 1. Spec / forProvider fields
   (specFields || []).forEach(function (f) {
@@ -434,7 +486,8 @@ export function openFieldPicker(x, y, srcOwner, srcPath, targetRes) {
   let srcType = "string";
   let paramObj = null;
   if (srcOwner === xrId) {
-    paramObj = (d.spec.xrd && d.spec.xrd.parameters && d.spec.xrd.parameters[srcPath]) || {};
+    const xrdParams = d.spec.xrd && d.spec.xrd.parameters;
+    paramObj = resolveXRDParam(xrdParams, srcPath) || {};
     srcType = paramObj.type || "string";
   } else if (isEnv) {
     const envObj = (d.spec && d.spec.environment && d.spec.environment[srcPath]) || {};

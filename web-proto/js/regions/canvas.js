@@ -33,6 +33,7 @@ import {
   closeWirePicker,
   isPickerJustOpened,
   isFieldEffectivelyRequired,
+  isXRDParamRequired,
 } from "./canvas/drag-to-wire.js";
 import {
   escapeRegex,
@@ -355,15 +356,7 @@ function hasSetFieldValue(f) {
 function isOptionalParamWire(d, parsed) {
   if (!parsed || parsed.kind !== "param") return false;
   const params = d && d.spec && d.spec.xrd && d.spec.xrd.parameters;
-  if (!params || !parsed.param) return true;
-  const parts = parsed.param.split(".");
-  let cur = params[parts[0]];
-  if (!cur) return true;
-  for (let i = 1; i < parts.length; i++) {
-    if (!cur.properties || !cur.properties[parts[i]]) return true;
-    cur = cur.properties[parts[i]];
-  }
-  return !cur.required && !cur.requiredChain;
+  return !isXRDParamRequired(params, parsed.param);
 }
 
 function kindDetailFor(meta) {

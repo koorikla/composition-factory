@@ -16,7 +16,7 @@ import { mapResourceCoordinates, deleteEnvKeyFromDoc, renameEnvKeyInDoc, parseEn
 
 import { state, PARAM_TYPES } from "./inspector/state.js";
 import { scaffoldResourceFields } from "./canvas.js";
-import { isFieldEffectivelyRequired } from "./canvas/drag-to-wire.js";
+import { isFieldEffectivelyRequired, isXRDParamRequired } from "./canvas/drag-to-wire.js";
 import { essentialsHtml } from "./inspector/essentials.js";
 import { manifestHtml, searchHitsHtml, countSearchHits, setupSearchBadge, resetSearchBadge, updateSearchVisible, readView, afterManifestRender } from "./inspector/manifest.js";
 import { setView } from "./inspector/events.js";
@@ -44,18 +44,7 @@ export {
 };
 
 function isParamRequired(params, pName) {
-  if (!params || !pName) return false;
-  const parts = pName.split(".");
-  let cur = params[parts[0]];
-  if (!cur) return false;
-  if (parts.length === 1) {
-    return !!(cur.required || cur.requiredChain);
-  }
-  for (let i = 1; i < parts.length; i++) {
-    if (!cur.properties || !cur.properties[parts[i]]) return false;
-    cur = cur.properties[parts[i]];
-  }
-  return !!(cur.required || cur.requiredChain);
+  return isXRDParamRequired(params, pName);
 }
 
 function isOptParamWire(fromVal, params) {
