@@ -725,15 +725,8 @@ function ensureBp() {
     return changes;
   }
 
-  var importToastTimer = null;
-
   function showImportToast(prevDoc, nextDoc, isComp) {
-    var old = document.getElementById("import-toast");
-    if (old) old.remove();
-    if (importToastTimer) {
-      clearTimeout(importToastTimer);
-      importToastTimer = null;
-    }
+    clearImportToast();
 
     var docName = (nextDoc && nextDoc.metadata && nextDoc.metadata.name) || "blueprint";
     var changes = summarizeChanges(prevDoc, nextDoc);
@@ -780,8 +773,7 @@ function ensureBp() {
     undoBtn.textContent = "Undo (\u21a9)";
     undoBtn.onclick = function () {
       store.undo();
-      if (toast.parentNode) toast.remove();
-      updateToastTop();
+      clearImportNotice();
     };
     toast.appendChild(undoBtn);
 
@@ -792,17 +784,14 @@ function ensureBp() {
     closeBtn.setAttribute("aria-label", "Dismiss");
     closeBtn.textContent = "\u00d7";
     closeBtn.onclick = function () {
-      if (toast.parentNode) toast.remove();
-      updateToastTop();
+      clearImportToast();
     };
     toast.appendChild(closeBtn);
 
     container.appendChild(toast);
     updateToastTop();
     importToastTimer = setTimeout(function () {
-      if (toast.parentNode) toast.remove();
-      importToastTimer = null;
-      updateToastTop();
+      clearImportToast();
     }, 12000);
   }
 
@@ -849,7 +838,20 @@ function ensureBp() {
   }
 })();
 
+var importToastTimer = null;
 var noticeTimer = null;
+
+function clearImportToast() {
+  if (importToastTimer) {
+    clearTimeout(importToastTimer);
+    importToastTimer = null;
+  }
+  var toast = document.getElementById("import-toast");
+  if (toast && toast.parentNode) {
+    toast.remove();
+    updateToastTop();
+  }
+}
 
 function clearNotice() {
   if (noticeTimer) {
@@ -862,6 +864,27 @@ function clearNotice() {
     updateToastTop();
   }
 }
+
+/** Dismiss both the import/adopt toast and the loss warning banner when switching documents. */
+function clearImportNotice() {
+  clearNotice();
+  clearImportToast();
+}
+
+(function () {
+  var lastImportDocName = null;
+  var lastImportAdoptReport = null;
+  store.subscribe("doc", function (doc) {
+    var nextName = (doc && doc.metadata && doc.metadata.name) || null;
+    var nextAdoptReport = store.state.lastAdoptReport || null;
+    if ((lastImportDocName !== null && nextName !== lastImportDocName) ||
+        (lastImportAdoptReport !== null && nextAdoptReport === null)) {
+      clearImportNotice();
+    }
+    lastImportDocName = nextName;
+    lastImportAdoptReport = nextAdoptReport;
+  });
+})();
 
 /** Shared warn bar under the topbar; isError picks the alert role; persistent prevents auto-hiding. */
 function notice(text, isError, persistent) {
@@ -1124,6 +1147,7 @@ function notice(text, isError, persistent) {
         showCardError(card, (doc && doc.error) || "Failed to load example: empty blueprint returned");
         return;
       }
+      clearImportNotice();
       store.select(null);
       closeModal();
     }).catch(function (err) {
