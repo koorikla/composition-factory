@@ -123,6 +123,11 @@ func AdoptTree(dirPath string, opts Options) (*blueprint.Blueprint, *LossReport,
 	}
 
 	if len(compDocs) == 0 {
+		if len(xrdDocs) > 0 && opts.BaseBlueprint != nil {
+			if matchedXRD := matchXRDForComplement(xrdDocs, opts.BaseBlueprint, report); matchedXRD != nil {
+				return adoptXRDComplement(matchedXRD, opts, report)
+			}
+		}
 		return nil, nil, fmt.Errorf("no Composition document found in tree %s", dirPath)
 	}
 
