@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -9,7 +10,12 @@ import (
 	"testing"
 
 	"github.com/alecthomas/kong"
+	"github.com/koorikla/compositionfactory/internal/xpkg"
 )
+
+func offlineAdoptFetch(ref string) (*xpkg.Package, error) {
+	return nil, errors.New("offline test fetch: " + ref)
+}
 
 func TestAdoptCLI(t *testing.T) {
 	tmpDir := t.TempDir()
@@ -164,6 +170,7 @@ spec:
 		Composition: compPath,
 		Out:         outBlueprintPath,
 		CacheDir:    tmpDir,
+		fetch:       offlineAdoptFetch,
 	}
 
 	var out bytes.Buffer
@@ -377,7 +384,8 @@ spec:
 	}
 
 	// Test "import" alias
-	ctx, err := parser.Parse([]string{"import", configDir, "-o", outBlueprintPath, "--provider", "xpkg.upbound.io/upbound/provider-aws-sqs:v1.14.0"})
+	cli.Adopt.fetch = offlineAdoptFetch
+	ctx, err := parser.Parse([]string{"import", configDir, "-o", outBlueprintPath, "--provider", "xpkg.upbound.io/upbound/provider-aws-sqs:v1.14.0", "--cache-dir", filepath.Join(tmpDir, "cache")})
 	if err != nil {
 		t.Fatalf("parse import cmd: %v", err)
 	}
@@ -442,6 +450,7 @@ spec:
 		Out:         outBlueprintPath,
 		Provider:    "xpkg.upbound.io/upbound/provider-aws-rds:v1.14.0",
 		CacheDir:    filepath.Join(tmpDir, "cache"),
+		fetch:       offlineAdoptFetch,
 	}
 	var out bytes.Buffer
 	code, err := cmd.run(&out)
@@ -1052,6 +1061,7 @@ spec:
 		Out:         "", // stdout mode
 		CacheDir:    tmpDir,
 		errOut:      &stderrBuf,
+		fetch:       offlineAdoptFetch,
 	}
 
 	code, err := cmd.run(&stdoutBuf)

@@ -8,6 +8,7 @@ import (
 
 	"github.com/koorikla/compositionfactory/internal/adopt"
 	"github.com/koorikla/compositionfactory/internal/blueprint"
+	"github.com/koorikla/compositionfactory/internal/xpkg"
 )
 
 // AdoptCmd imports an existing Crossplane Composition (and optional XRD) or Configuration package directory into a blueprint.
@@ -19,6 +20,7 @@ type AdoptCmd struct {
 	Blueprint   string `short:"b" help:"Existing blueprint to compare against for parameter contract changes."`
 
 	errOut io.Writer
+	fetch  func(ref string) (*xpkg.Package, error)
 }
 
 func (c *AdoptCmd) Run(out io.Writer) error {
@@ -40,6 +42,7 @@ func (c *AdoptCmd) run(out io.Writer) (int, error) {
 	opts := adopt.Options{
 		DefaultProviderRef: c.Provider,
 		CacheDir:           c.CacheDir,
+		Fetch:              c.fetch,
 	}
 
 	if c.Blueprint != "" {

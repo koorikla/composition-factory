@@ -1,6 +1,7 @@
 package adopt
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"sort"
@@ -10,6 +11,7 @@ import (
 	"github.com/koorikla/compositionfactory/internal/cache"
 	"github.com/koorikla/compositionfactory/internal/schema"
 	"github.com/koorikla/compositionfactory/internal/schema/k8s"
+	"github.com/koorikla/compositionfactory/internal/xpkg"
 )
 
 // Adopting a Composition without its XRD loses the parameter schema: only the
@@ -379,16 +381,16 @@ func compositionEvidence(compDoc map[string]any, ev map[string]*paramEvidence) {
 // recover. synthesized names parameters the adopter added itself (providerName
 // for a Namespaced XRD); those are not a loss.
 func applyXRDlessEvidence(bp *blueprint.Blueprint, compDocs []map[string]any, synthesized map[string]bool, report *LossReport, baseBP *blueprint.Blueprint, store *cache.Store) {
-	applyXRDlessEvidenceWithDefaults(bp, compDocs, synthesized, report, baseBP, store, nil)
+	applyXRDlessEvidenceWithOptions(bp, compDocs, synthesized, report, baseBP, store, nil, nil, nil, nil)
 }
 
-func applyXRDlessEvidenceWithDefaults(bp *blueprint.Blueprint, compDocs []map[string]any, synthesized map[string]bool, report *LossReport, baseBP *blueprint.Blueprint, store *cache.Store, tracker *paramDefaultTracker) {
+func applyXRDlessEvidenceWithOptions(bp *blueprint.Blueprint, compDocs []map[string]any, synthesized map[string]bool, report *LossReport, baseBP *blueprint.Blueprint, store *cache.Store, tracker *paramDefaultTracker, ctx context.Context, fetch func(string) (*xpkg.Package, error), tried map[string]bool) {
 	ev := make(map[string]*paramEvidence)
 	for _, doc := range compDocs {
 		compositionEvidence(doc, ev)
 	}
 
-	schemaTypes := inferParamSchemaTypes(bp, store)
+	schemaTypes := inferParamSchemaTypes(bp, store, ctx, fetch, tried)
 	for name, st := range schemaTypes {
 		e := ev[name]
 		if e == nil {
@@ -977,12 +979,13 @@ func isCompatibleScalar(schemaType, paramType string) bool {
 	return false
 }
 
-func inferParamSchemaTypes(bp *blueprint.Blueprint, store *cache.Store) map[string]string {
+func inferParamSchemaTypes(bp *blueprint.Blueprint, store *cache.Store, ctx context.Context, fetch func(string) (*xpkg.Package, error), tried map[string]bool) map[string]string {
 	if bp == nil {
 		return nil
 	}
 	var crds []schema.CRD
 	if store != nil {
+		hydrateMissingSources(ctx, bp, store, fetch, tried)
 		for _, s := range bp.Spec.Sources {
 			if s.Provider != "" {
 				if got, err := store.Load(s.Provider); err == nil {

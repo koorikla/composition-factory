@@ -3,6 +3,7 @@
 package adopt
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -22,6 +23,7 @@ import (
 	"github.com/koorikla/compositionfactory/internal/cache"
 	"github.com/koorikla/compositionfactory/internal/schema"
 	"github.com/koorikla/compositionfactory/internal/schema/k8s"
+	"github.com/koorikla/compositionfactory/internal/xpkg"
 )
 
 // Options configures the adoption parser.
@@ -34,6 +36,12 @@ type Options struct {
 	// Store is an optional shared schema store. If nil and CacheDir is set,
 	// a Store will be initialized once and reused across adoption passes.
 	Store *cache.Store
+	// Context controls cancellation and deadlines when hydrating uncached
+	// spec.sources schemas into Store. Defaults to context.Background().
+	Context context.Context
+	// Fetch fetches an xpkg package by reference when hydrating uncached
+	// spec.sources schemas into Store. If nil, xpkg.Fetch is used.
+	Fetch func(ref string) (*xpkg.Package, error)
 	// FunctionPackages maps function names to pinned package references.
 	FunctionPackages map[string]string
 	// BaseBlueprint is the optional pre-existing blueprint being replaced or updated.
@@ -604,6 +612,8 @@ func Adopt(manifest []byte, opts Options) (*blueprint.Blueprint, *LossReport, er
 
 	// 6. Deduplicate and collect provider sources
 	collectSources(bp, opts.DefaultProviderRef)
+	triedSources := make(map[string]bool)
+	hydrateMissingSources(opts.Context, bp, opts.Store, opts.Fetch, triedSources)
 
 	// Prune unknown forProvider fields against CRD schema if store is available
 	pruneUnknownForProviderFields(bp, opts, report)
@@ -618,7 +628,7 @@ func Adopt(manifest []byte, opts Options) (*blueprint.Blueprint, *LossReport, er
 	// No XRD alongside: the parameters above were inferred from their uses.
 	// Settle what the Composition proves and name the rest as lost.
 	if xrdDoc == nil {
-		applyXRDlessEvidenceWithDefaults(bp, []map[string]any{compDoc}, synthesized, report, opts.BaseBlueprint, opts.Store, tracker)
+		applyXRDlessEvidenceWithOptions(bp, []map[string]any{compDoc}, synthesized, report, opts.BaseBlueprint, opts.Store, tracker, opts.Context, opts.Fetch, triedSources)
 	}
 
 	// Ensure EnvironmentConfigs is not left declared without any environment keys
@@ -6283,11 +6293,7 @@ func collectSources(bp *blueprint.Blueprint, defaultRef string) {
 		}
 	}
 	for _, r := range bp.Spec.Resources {
-		if r.Provider == "" || r.Provider == blueprint.NativeProvider || r.Provider == "cluster" {
-			continue
-		}
-		lower := strings.ToLower(r.Provider)
-		if strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".yml") || seenCRDs[r.Provider] {
+		if !isFetchableProviderRef(r.Provider) || seenCRDs[r.Provider] {
 			continue
 		}
 		if !seenProviders[r.Provider] {
@@ -6303,6 +6309,42 @@ func collectSources(bp *blueprint.Blueprint, defaultRef string) {
 		})
 	}
 	bp.Spec.Sources = newSources
+}
+
+func isFetchableProviderRef(ref string) bool {
+	if ref == "" || ref == blueprint.NativeProvider || ref == "cluster" {
+		return false
+	}
+	lower := strings.ToLower(ref)
+	return !strings.HasSuffix(lower, ".yaml") && !strings.HasSuffix(lower, ".yml")
+}
+
+// hydrateMissingSources fetches and caches any uncached provider refs in
+// bp.Spec.Sources when a cache store is configured. Failures are non-fatal so
+// offline adoption keeps falling back to type string with a loss report.
+func hydrateMissingSources(ctx context.Context, bp *blueprint.Blueprint, store *cache.Store, fetch func(string) (*xpkg.Package, error), tried map[string]bool) {
+	if bp == nil || store == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for _, s := range bp.Spec.Sources {
+		ref := s.Provider
+		if !isFetchableProviderRef(ref) {
+			continue
+		}
+		if tried != nil {
+			if tried[ref] {
+				continue
+			}
+			tried[ref] = true
+		}
+		if _, err := store.Load(ref); err == nil {
+			continue
+		}
+		_, _, _ = store.FetchAndSave(ctx, "", ref, fetch)
+	}
 }
 
 var scalarXRDStatusTypes = map[string]bool{

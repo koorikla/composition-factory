@@ -426,6 +426,8 @@ func AdoptTree(dirPath string, opts Options) (*blueprint.Blueprint, *LossReport,
 	rewriteStatusReferences(bp, nameMapping)
 
 	collectSources(bp, defaultProvider)
+	triedSources := make(map[string]bool)
+	hydrateMissingSources(opts.Context, bp, opts.Store, opts.Fetch, triedSources)
 
 	pruneUnknownForProviderFields(bp, opts, report)
 
@@ -438,7 +440,7 @@ func AdoptTree(dirPath string, opts Options) (*blueprint.Blueprint, *LossReport,
 	// No matching XRD in the tree: the parameters were inferred from their uses in the
 	// Compositions. Settle what they prove and name the rest as lost.
 	if matchedXRD == nil {
-		applyXRDlessEvidence(bp, []map[string]any{compDoc}, synthesized, report, opts.BaseBlueprint, opts.Store)
+		applyXRDlessEvidenceWithOptions(bp, []map[string]any{compDoc}, synthesized, report, opts.BaseBlueprint, opts.Store, nil, opts.Context, opts.Fetch, triedSources)
 	}
 
 	if len(bp.Spec.Environment) == 0 && len(bp.Spec.EnvironmentConfigs) > 0 {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/koorikla/compositionfactory/internal/adopt"
 	"github.com/koorikla/compositionfactory/internal/blueprint"
+	"github.com/koorikla/compositionfactory/internal/xpkg"
 	"sigs.k8s.io/yaml"
 )
 
@@ -55,6 +57,16 @@ func (srv *server) handleAdoptBlueprint(w http.ResponseWriter, r *http.Request) 
 	if srv.Store != nil {
 		opts.Store = srv.Store
 		opts.CacheDir = srv.Store.Root
+		ctx, cancel := context.WithTimeout(r.Context(), srv.sourceTimeout())
+		defer cancel()
+		opts.Context = ctx
+		if srv.fetchCtx != nil {
+			opts.Fetch = func(ref string) (*xpkg.Package, error) {
+				return srv.fetchCtx(ctx, ref)
+			}
+		} else {
+			opts.Fetch = srv.fetch
+		}
 	}
 	target, validTarget := inspectAdoptManifest([]byte(req.Manifest))
 	if req.BaseBlueprint != nil {
