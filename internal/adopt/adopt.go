@@ -323,8 +323,8 @@ func Adopt(manifest []byte, opts Options) (*blueprint.Blueprint, *LossReport, er
 
 	if len(compDocs) == 0 {
 		if len(xrdDocs) > 0 && opts.BaseBlueprint != nil {
-			if matchedXRD := matchXRDForComplement(xrdDocs, opts.BaseBlueprint, report); matchedXRD != nil {
-				return adoptXRDComplement(matchedXRD, opts, report)
+			if _, ok := xrdDocs[0]["spec"].(map[string]any); ok {
+				return adoptXRDComplement(xrdDocs[0], opts, report)
 			}
 		}
 		return nil, nil, fmt.Errorf("no Composition document found in manifest")
@@ -723,34 +723,18 @@ func adoptXRDComplement(xrdDoc map[string]any, opts Options, report *LossReport)
 // preferring an explicit matching spec.group over an empty spec.group when
 // targetGroup is specified, and records every unmatched XRD in report.
 func matchXRDForBlueprint(xrdDocs []map[string]any, targetGroup, targetKind string, report *LossReport) map[string]any {
-	return matchXRD(xrdDocs, targetGroup, targetKind, false, report)
-}
-
-func matchXRDForComplement(xrdDocs []map[string]any, baseBP *blueprint.Blueprint, report *LossReport) map[string]any {
-	if baseBP == nil {
-		return nil
-	}
-	if baseBP.Spec.XRD.Kind != "" {
-		return matchXRDForBlueprint(xrdDocs, baseBP.Spec.XRD.Group, baseBP.Spec.XRD.Kind, report)
-	}
-	return matchXRD(xrdDocs, baseBP.Spec.XRD.Group, "", true, report)
-}
-
-func matchXRD(xrdDocs []map[string]any, targetGroup, targetKind string, allowEmptyTargetKind bool, report *LossReport) map[string]any {
 	exactIdx := -1
 	fallbackIdx := -1
-	if targetKind != "" || allowEmptyTargetKind {
+	if targetKind != "" {
 		for i, xd := range xrdDocs {
-			xSpec, ok := xd["spec"].(map[string]any)
-			if !ok {
-				continue
+			var xrdGroup, xrdKind string
+			if xSpec, ok := xd["spec"].(map[string]any); ok {
+				xrdGroup, _ = xSpec["group"].(string)
+				if names, ok := xSpec["names"].(map[string]any); ok {
+					xrdKind, _ = names["kind"].(string)
+				}
 			}
-			xrdGroup, _ := xSpec["group"].(string)
-			var xrdKind string
-			if names, ok := xSpec["names"].(map[string]any); ok {
-				xrdKind, _ = names["kind"].(string)
-			}
-			if targetKind != "" && (xrdKind == "" || !strings.EqualFold(xrdKind, targetKind)) {
+			if xrdKind == "" || !strings.EqualFold(xrdKind, targetKind) {
 				continue
 			}
 			if targetGroup != "" {
