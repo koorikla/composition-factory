@@ -12,11 +12,11 @@
   "type": "commonjs",
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@playwright/test": "^1.65.2",
-    "eslint": "^10.16.0",
+    "@playwright/test": "^1.66.1",
+    "eslint": "^10.17.0",
     "gifenc": "^1.0.3",
     "globals": "^17.15.0",
     "pngjs": "^7.0.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }
