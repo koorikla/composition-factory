@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
+	"github.com/koorikla/compositionfactory/catalogue"
 	"github.com/koorikla/compositionfactory/internal/index"
 	"github.com/koorikla/compositionfactory/internal/schema"
 )
@@ -46,12 +48,81 @@ func (srv *server) handleKinds(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// One snapshot of the index for the whole response — see server.index.
-	kinds := srv.index().Search(searchQuery, limit)
-	if kinds == nil {
-		kinds = []index.Kind{}
-	}
+	kinds := searchKindsWithAliases(srv.index(), searchQuery, limit)
 
 	writeJSON(w, http.StatusOK, map[string]any{"kinds": kinds})
+}
+
+func packageNameFromRef(ref string) string {
+	if i := strings.LastIndex(ref, "/"); i >= 0 {
+		ref = ref[i+1:]
+	}
+	if i := strings.Index(ref, "@"); i >= 0 {
+		ref = ref[:i]
+	}
+	if i := strings.Index(ref, ":"); i >= 0 {
+		ref = ref[:i]
+	}
+	return ref
+}
+
+// searchKindsWithAliases searches idx by kind/group substring and augments
+// non-empty queries with installed kinds whose provider package matches q via
+// a catalogue service/engine alias (e.g. "postgres" -> "Instance" on
+// provider-aws-rds).
+func searchKindsWithAliases(idx *index.Index, searchQuery string, limit int) []index.Kind {
+	trimmed := strings.TrimSpace(searchQuery)
+	if trimmed == "" {
+		kinds := idx.Search(searchQuery, limit)
+		if kinds == nil {
+			return []index.Kind{}
+		}
+		return kinds
+	}
+
+	kinds := idx.Search(searchQuery, 0)
+	seen := make(map[string]bool, len(kinds))
+	for _, k := range kinds {
+		seen[k.APIVersion+"/"+k.Kind+"/"+k.Provider] = true
+	}
+
+	type aliasMatch struct {
+		alias string
+		kind  string
+	}
+	aliasByPkg := make(map[string]aliasMatch)
+	for _, k := range idx.All() {
+		pkg := packageNameFromRef(k.Provider)
+		if pkg == "" {
+			continue
+		}
+		m, ok := aliasByPkg[pkg]
+		if !ok {
+			alias, aliasKind := catalogue.MatchedAlias(catalogue.Provider{Name: pkg}, trimmed)
+			m = aliasMatch{alias: alias, kind: aliasKind}
+			aliasByPkg[pkg] = m
+		}
+		if m.alias == "" {
+			continue
+		}
+		if m.kind != "" && !strings.EqualFold(k.Kind, m.kind) {
+			continue
+		}
+		key := k.APIVersion + "/" + k.Kind + "/" + k.Provider
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		kinds = append(kinds, k)
+	}
+
+	if limit > 0 && len(kinds) > limit {
+		kinds = kinds[:limit]
+	}
+	if kinds == nil {
+		return []index.Kind{}
+	}
+	return kinds
 }
 
 // handleKind serves GET /api/kinds/{apiVersion}/{kind}: the identity/summary

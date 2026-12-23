@@ -385,3 +385,129 @@ func TestKindsQueryStrictnessAndSearchAlias(t *testing.T) {
 		t.Errorf("status fields %+v missing atProvider.url", statusResp.Fields)
 	}
 }
+
+func TestListKindsResolvesCatalogueAliases(t *testing.T) {
+	managedCRD := func(group, kind, plural, scope string) []byte {
+		return []byte(`
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: {name: ` + plural + `.` + group + `}
+spec:
+  group: ` + group + `
+  scope: ` + scope + `
+  names: {kind: ` + kind + `, plural: ` + plural + `, categories: [managed]}
+  versions:
+  - name: v1beta1
+    served: true
+    storage: true
+    schema:
+      openAPIV3Schema:
+        properties:
+          spec:
+            properties:
+              forProvider:
+                properties:
+                  region: {type: string}
+`)
+	}
+
+	const rdsRef = "ghcr.io/crossplane-contrib/provider-aws-rds:v2.7.0"
+	const ec2Ref = "ghcr.io/crossplane-contrib/provider-aws-ec2:v2.7.0"
+	const certRef = "ghcr.io/crossplane-contrib/provider-cert-manager:v1.0.0"
+
+	rdsCRDs, err := schema.ParseCRDs([][]byte{
+		managedCRD("rds.aws.m.upbound.io", "Instance", "instances", "Namespaced"),
+		managedCRD("rds.aws.upbound.io", "Instance", "instances", "Cluster"),
+		managedCRD("rds.aws.m.upbound.io", "Cluster", "clusters", "Namespaced"),
+		managedCRD("rds.aws.m.upbound.io", "ParameterGroup", "parametergroups", "Namespaced"),
+	})
+	if err != nil {
+		t.Fatalf("ParseCRDs rds: %v", err)
+	}
+	ec2CRDs, err := schema.ParseCRDs([][]byte{
+		managedCRD("ec2.aws.m.upbound.io", "Instance", "instances", "Namespaced"),
+		managedCRD("ec2.aws.m.upbound.io", "VPC", "vpcs", "Namespaced"),
+	})
+	if err != nil {
+		t.Fatalf("ParseCRDs ec2: %v", err)
+	}
+	certCRDs, err := schema.ParseCRDs([][]byte{
+		managedCRD("cert-manager.io", "Certificate", "certificates", "Namespaced"),
+	})
+	if err != nil {
+		t.Fatalf("ParseCRDs cert: %v", err)
+	}
+
+	idx, err := index.Build(map[string][]schema.CRD{
+		rdsRef:  rdsCRDs,
+		ec2Ref:  ec2CRDs,
+		certRef: certCRDs,
+	})
+	if err != nil {
+		t.Fatalf("index.Build: %v", err)
+	}
+
+	h, err := New(Options{
+		Index:     idx,
+		Store:     cache.New(t.TempDir()),
+		Blueprint: testBlueprintPath(t),
+		OutDir:    t.TempDir(),
+		Lock:      filepath.Join(t.TempDir(), ".cf.lock"),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	var pg struct{ Kinds []index.Kind }
+	if code := getJSON(t, h, "/api/kinds?q=postgres", &pg); code != 200 {
+		t.Fatalf("GET /api/kinds?q=postgres status %d", code)
+	}
+	if len(pg.Kinds) != 2 {
+		t.Fatalf("GET /api/kinds?q=postgres returned %d kinds (%+v), want 2 (namespaced and cluster-scoped RDS Instance)", len(pg.Kinds), pg.Kinds)
+	}
+	for _, k := range pg.Kinds {
+		if k.Kind != "Instance" || k.Provider != rdsRef {
+			t.Errorf("unexpected kind for q=postgres: %+v (want Instance from %s, not ec2)", k, rdsRef)
+		}
+	}
+
+	var pgSearch struct{ Kinds []index.Kind }
+	if code := getJSON(t, h, "/api/kinds?search=postgres", &pgSearch); code != 200 {
+		t.Fatalf("GET /api/kinds?search=postgres status %d", code)
+	}
+	if len(pgSearch.Kinds) != 2 {
+		t.Errorf("GET /api/kinds?search=postgres returned %d kinds, want 2", len(pgSearch.Kinds))
+	}
+
+	var pgLimit struct{ Kinds []index.Kind }
+	if code := getJSON(t, h, "/api/kinds?q=postgres&limit=1", &pgLimit); code != 200 {
+		t.Fatalf("GET /api/kinds?q=postgres&limit=1 status %d", code)
+	}
+	if len(pgLimit.Kinds) != 1 {
+		t.Errorf("GET /api/kinds?q=postgres&limit=1 returned %d kinds, want 1", len(pgLimit.Kinds))
+	}
+
+	var aurora struct{ Kinds []index.Kind }
+	if code := getJSON(t, h, "/api/kinds?q=aurora", &aurora); code != 200 {
+		t.Fatalf("GET /api/kinds?q=aurora status %d", code)
+	}
+	if len(aurora.Kinds) != 1 || aurora.Kinds[0].Kind != "Cluster" || aurora.Kinds[0].Provider != rdsRef {
+		t.Errorf("GET /api/kinds?q=aurora = %+v, want RDS Cluster", aurora.Kinds)
+	}
+
+	var cert struct{ Kinds []index.Kind }
+	if code := getJSON(t, h, "/api/kinds?q=certmanager", &cert); code != 200 {
+		t.Fatalf("GET /api/kinds?q=certmanager status %d", code)
+	}
+	if len(cert.Kinds) != 1 || cert.Kinds[0].Kind != "Certificate" || cert.Kinds[0].Provider != certRef {
+		t.Errorf("GET /api/kinds?q=certmanager = %+v, want Certificate from %s", cert.Kinds, certRef)
+	}
+
+	var none struct{ Kinds []index.Kind }
+	if code := getJSON(t, h, "/api/kinds?q=nonexistent-alias", &none); code != 200 {
+		t.Fatalf("GET /api/kinds?q=nonexistent-alias status %d", code)
+	}
+	if len(none.Kinds) != 0 {
+		t.Errorf("GET /api/kinds?q=nonexistent-alias = %+v, want []", none.Kinds)
+	}
+}

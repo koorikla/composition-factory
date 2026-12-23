@@ -543,7 +543,28 @@ function drawKinds() {
         const fullTitle = k.kind +
           (k.apiVersion ? " \u00b7 " + k.apiVersion : "") +
           (k.provider ? " (" + k.provider + ")" : "");
-        const metaTags = kClusterTag + kScopeTag;
+        let kAliasTag = "";
+        if (q && kindsCatMatches && kindsCatMatches.length > 0) {
+          const qLower = q.toLowerCase();
+          const directMatch = (k.kind || "").toLowerCase().indexOf(qLower) !== -1 ||
+            (k.group || "").toLowerCase().indexOf(qLower) !== -1;
+          if (!directMatch) {
+            const provName = (k.provider || "").split("/").pop().split("@")[0].split(":")[0];
+            const catMatch = kindsCatMatches.find(function (c) {
+              if (!c || c.name !== provName) return false;
+              const alias = c.matchedAlias || c.matched_alias;
+              if (!alias) return false;
+              const aliasKind = c.matchedAliasKind || c.matched_alias_kind;
+              return !aliasKind || aliasKind.toLowerCase() === (k.kind || "").toLowerCase();
+            });
+            if (catMatch) {
+              const alias = catMatch.matchedAlias || catMatch.matched_alias;
+              kAliasTag = '<span class="pill" style="font-size:9px;padding:0 4px;border-radius:3px;background:var(--wire-status-soft);color:var(--wire-status)" title="' +
+                esc("Matched catalogue alias: " + alias) + '">' + esc("alias: " + alias) + '</span>';
+            }
+          }
+        }
+        const metaTags = kClusterTag + kScopeTag + kAliasTag;
         const metaHtml = metaTags ? '<div class="kind-meta">' + metaTags + '</div>' : '';
         h += '<div class="kind" draggable="true"' +
           ' title="' + esc(fullTitle) + '"' +
