@@ -22,7 +22,7 @@ import { esc } from "../dom.js";
 import { fanOut, envFanOut, findEnvWires } from "../wires.js";
 import { famOf, uniqueResourceName, COLORS, deleteEnvKeyFromDoc } from "../utils.js";
 import { cleanParamRefs } from "./inspector/xrd.js";
-import { scaffoldResourceFields } from "./canvas.js";
+import { scaffoldResourceFields, findNextCardPosition, markClickPlaced } from "./canvas.js";
 
 const HINT_KINDS =
   'Drag a kind onto the canvas. Schemas load per-kind — <span class="mono">4.5 KB</span> median.';
@@ -1119,125 +1119,7 @@ function showKindPreview(row) {
 
 
 function nextCardPosition(d) {
-  const positions = store.state.positions || {};
-  const resources = (d && d.spec && d.spec.resources) || [];
-  const canvasEl = typeof document !== "undefined" ? document.getElementById("canvas") : null;
-
-  const DEFAULT_W = 240;
-  const DEFAULT_H = 160;
-  const MAX_NEW_W = 340; // .node max-width in proto.css
-  const NEW_CARD_H = 480;
-  const GAP_X = 32;
-  const GAP_Y = 24;
-  const BASE_X = 330;
-  const START_Y = 40;
-  const COL_MAX_Y = 560;
-
-  const rects = [];
-  const sourceRects = [];
-  const resourceXs = [];
-  const seenIds = new Set();
-
-  function escapeId(id) {
-    return typeof CSS !== "undefined" && CSS.escape ? CSS.escape(id) : id;
-  }
-
-  function addRect(id, isSource) {
-    if (!id || seenIds.has(id)) return;
-    seenIds.add(id);
-    const el = /** @type {HTMLElement | null} */ (canvasEl ? canvasEl.querySelector('.node[data-id="' + escapeId(id) + '"]') : null);
-    const p = positions[id];
-    const x = p ? p.x : (el ? el.offsetLeft : NaN);
-    const y = p ? p.y : (el ? el.offsetTop : NaN);
-    if (isNaN(x) || isNaN(y)) return;
-    const stackExtra = (el && el.classList && el.classList.contains("stack")) ? 8 : 0;
-    const w = (el && el.offsetWidth > 0 ? el.offsetWidth : DEFAULT_W) + stackExtra;
-    const h = (el && el.offsetHeight > 0 ? el.offsetHeight : DEFAULT_H) + stackExtra;
-    const rect = { x: x, y: y, w: w, h: h };
-    rects.push(rect);
-    if (isSource) {
-      sourceRects.push(rect);
-    } else {
-      resourceXs.push(x);
-    }
-  }
-
-  addRect("xrd", true);
-  addRect("environment", true);
-  resources.forEach(function (r) {
-    if (r && r.name) addRect(r.name, false);
-  });
-  if (canvasEl) {
-    canvasEl.querySelectorAll(".node[data-id]").forEach(function (el) {
-      const id = el.getAttribute("data-id");
-      addRect(id, id === "xrd" || id === "environment");
-    });
-  }
-
-  function overlaps(a, b) {
-    return a.x < b.x + b.w + GAP_X &&
-      b.x < a.x + a.w + GAP_X &&
-      a.y < b.y + b.h + GAP_Y &&
-      b.y < a.y + a.h + GAP_Y;
-  }
-
-  // Keep the starting resource column clear of xrd/environment cards.
-  let startX = BASE_X;
-  sourceRects.sort(function (a, b) { return a.x - b.x; });
-  for (let i = 0; i < sourceRects.length; i++) {
-    const s = sourceRects[i];
-    if (s.x < startX + MAX_NEW_W + GAP_X && s.x + s.w + GAP_X > startX) {
-      startX = s.x + s.w + GAP_X;
-    }
-  }
-
-  // Phase 1: try placing below existing cards in an existing column (within COL_MAX_Y).
-  const existingCols = [startX];
-  resourceXs.forEach(function (x) {
-    if (x >= startX && existingCols.indexOf(x) === -1) existingCols.push(x);
-  });
-  existingCols.sort(function (a, b) { return a - b; });
-
-  for (let ci = 0; ci < existingCols.length; ci++) {
-    const colX = existingCols[ci];
-    let y = START_Y;
-    for (let step = 0; step <= rects.length; step++) {
-      const cand = { x: colX, y: y, w: MAX_NEW_W, h: NEW_CARD_H };
-      let maxBottom = -1;
-      for (let ri = 0; ri < rects.length; ri++) {
-        if (overlaps(cand, rects[ri])) {
-          const bottom = rects[ri].y + rects[ri].h + GAP_Y;
-          if (bottom > maxBottom) maxBottom = bottom;
-        }
-      }
-      if (maxBottom < 0) {
-        if (y <= COL_MAX_Y) return { x: colX, y: y };
-        break;
-      }
-      y = maxBottom;
-      if (y > COL_MAX_Y) break;
-    }
-  }
-
-  // Phase 2: start a new column at START_Y that is horizontally clear of all existing cards.
-  const newCols = [startX];
-  rects.forEach(function (r) {
-    const nx = r.x + r.w + GAP_X;
-    if (nx >= startX && newCols.indexOf(nx) === -1) newCols.push(nx);
-  });
-  newCols.sort(function (a, b) { return a - b; });
-
-  for (let ci = 0; ci < newCols.length; ci++) {
-    const colX = newCols[ci];
-    const blocked = rects.some(function (r) {
-      return colX < r.x + r.w + GAP_X && r.x < colX + MAX_NEW_W + GAP_X;
-    });
-    if (!blocked) {
-      return { x: colX, y: START_Y };
-    }
-  }
-
-  return { x: startX, y: START_Y };
+  return findNextCardPosition(d, store.state.positions || {});
 }
 
 async function placeKind(kindName, apiVersion, provider) {
@@ -1280,6 +1162,7 @@ async function placeKind(kindName, apiVersion, provider) {
     finalName = uniqueResourceName(next, kindName);
     const pos = nextCardPosition(next);
     store.setPosition(finalName, pos);
+    markClickPlaced(finalName, true);
     const scaffoldedFields = scaffoldResourceFields(
       {
         name: finalName,
@@ -1296,7 +1179,11 @@ async function placeKind(kindName, apiVersion, provider) {
       fields: scaffoldedFields,
     });
   });
-  if (res && finalName) store.select(finalName);
+  if (res && finalName) {
+    store.select(finalName);
+  } else if (finalName) {
+    markClickPlaced(finalName, false);
+  }
 }
 
 /* ---------------- event handlers & subscriptions ---------------- */

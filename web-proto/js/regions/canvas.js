@@ -774,8 +774,268 @@ function resourceCardHTML(d, r, sel) {
 /* ---------- dependency layout (slice 46) ----------
    Delegated to canvas/layout.js for standalone unit-testability. */
 const autoPlaced = new Set(); // cards the layout owns until the user drags them
+const clickPlaced = new Set(); // cards placed via palette click until user drags/drops/tidies
 if (typeof window !== "undefined") window._canvasAutoPlaced = autoPlaced;
 let lastLayoutSig = "";       // measured-size signature; re-lay only on change
+
+const PLACE_DEFAULT_W = 240;
+const PLACE_DEFAULT_H = 160;
+const PLACE_MAX_NEW_W = 340; // .node max-width in proto.css
+const PLACE_NEW_CARD_H = 480;
+const PLACE_GAP_X = 32;
+const PLACE_GAP_Y = 24;
+const PLACE_BASE_X = 330;
+const PLACE_START_Y = 40;
+const PLACE_COL_MAX_Y = 560;
+
+function escapeNodeId(id) {
+  return typeof CSS !== "undefined" && CSS.escape ? CSS.escape(id) : id;
+}
+
+function collectCanvasNodeRects(d, positions) {
+  const resources = (d && d.spec && d.spec.resources) || [];
+  const canvasNode = typeof document !== "undefined" ? document.getElementById("canvas") : null;
+  /** @type {Array<{id:string, x:number, y:number, w:number, h:number, isSource:boolean}>} */
+  const rects = [];
+  /** @type {Array<{x:number, y:number, w:number, h:number}>} */
+  const sourceRects = [];
+  /** @type {number[]} */
+  const resourceXs = [];
+  const seenIds = new Set();
+
+  function addRect(id, isSource) {
+    if (!id || seenIds.has(id)) return;
+    seenIds.add(id);
+    const el = /** @type {HTMLElement | null} */ (canvasNode ? canvasNode.querySelector('.node[data-id="' + escapeNodeId(id) + '"]') : null);
+    const p = positions ? positions[id] : null;
+    const x = p ? p.x : (el ? el.offsetLeft : NaN);
+    const y = p ? p.y : (el ? el.offsetTop : NaN);
+    if (isNaN(x) || isNaN(y)) return;
+    const stackExtra = (el && el.classList && el.classList.contains("stack")) ? 8 : 0;
+    const w = (el && el.offsetWidth > 0 ? el.offsetWidth : PLACE_DEFAULT_W) + stackExtra;
+    const h = (el && el.offsetHeight > 0 ? el.offsetHeight : PLACE_DEFAULT_H) + stackExtra;
+    const rect = { id: id, x: x, y: y, w: w, h: h, isSource: isSource };
+    rects.push(rect);
+    if (isSource) {
+      sourceRects.push(rect);
+    } else {
+      resourceXs.push(x);
+    }
+  }
+
+  addRect(XR_ID, true);
+  addRect(ENV_ID, true);
+  resources.forEach(function (r) {
+    if (r && r.name) addRect(r.name, false);
+  });
+  if (canvasNode) {
+    canvasNode.querySelectorAll(".node[data-id]").forEach(function (el) {
+      const id = el.getAttribute("data-id");
+      addRect(id, id === XR_ID || id === ENV_ID);
+    });
+  }
+
+  return { rects: rects, sourceRects: sourceRects, resourceXs: resourceXs };
+}
+
+function rectsOverlapWithGap(a, b, gapX, gapY) {
+  return a.x < b.x + b.w + gapX &&
+    b.x < a.x + a.w + gapX &&
+    a.y < b.y + b.h + gapY &&
+    b.y < a.y + a.h + gapY;
+}
+
+function findCardSlot(rects, sourceRects, resourceXs, opts) {
+  const candW = (opts && opts.w) || PLACE_MAX_NEW_W;
+  const candH = (opts && opts.h) || PLACE_NEW_CARD_H;
+  const preferPos = opts && opts.preferPos ? opts.preferPos : null;
+
+  // Keep the starting resource column clear of xrd/environment cards.
+  let startX = PLACE_BASE_X;
+  const sortedSources = sourceRects.slice().sort(function (a, b) { return a.x - b.x; });
+  for (let i = 0; i < sortedSources.length; i++) {
+    const s = sortedSources[i];
+    if (s.x < startX + candW + PLACE_GAP_X && s.x + s.w + PLACE_GAP_X > startX) {
+      startX = s.x + s.w + PLACE_GAP_X;
+    }
+  }
+
+  // When relocating a click-placed card after a sibling grows, first try shifting straight down in its column.
+  if (preferPos) {
+    let y = preferPos.y;
+    for (let step = 0; step <= rects.length; step++) {
+      const cand = { x: preferPos.x, y: y, w: candW, h: candH };
+      let maxBottom = -1;
+      for (let ri = 0; ri < rects.length; ri++) {
+        if (rectsOverlapWithGap(cand, rects[ri], 0, PLACE_GAP_Y)) {
+          const bottom = rects[ri].y + rects[ri].h + PLACE_GAP_Y;
+          if (bottom > maxBottom) maxBottom = bottom;
+        }
+      }
+      if (maxBottom < 0) {
+        if (y <= PLACE_COL_MAX_Y) return { x: preferPos.x, y: y };
+        break;
+      }
+      y = maxBottom;
+      if (y > PLACE_COL_MAX_Y) break;
+    }
+  }
+
+  // Phase 1: try placing below existing cards in an existing column (within COL_MAX_Y).
+  const existingCols = [startX];
+  resourceXs.forEach(function (x) {
+    if (x >= startX && existingCols.indexOf(x) === -1) existingCols.push(x);
+  });
+  existingCols.sort(function (a, b) { return a - b; });
+
+  for (let ci = 0; ci < existingCols.length; ci++) {
+    const colX = existingCols[ci];
+    let y = PLACE_START_Y;
+    for (let step = 0; step <= rects.length; step++) {
+      const cand = { x: colX, y: y, w: candW, h: candH };
+      let maxBottom = -1;
+      for (let ri = 0; ri < rects.length; ri++) {
+        if (rectsOverlapWithGap(cand, rects[ri], PLACE_GAP_X, PLACE_GAP_Y)) {
+          const bottom = rects[ri].y + rects[ri].h + PLACE_GAP_Y;
+          if (bottom > maxBottom) maxBottom = bottom;
+        }
+      }
+      if (maxBottom < 0) {
+        if (y <= PLACE_COL_MAX_Y) return { x: colX, y: y };
+        break;
+      }
+      y = maxBottom;
+      if (y > PLACE_COL_MAX_Y) break;
+    }
+  }
+
+  // Phase 2: start a new column at START_Y that is horizontally clear of all existing cards.
+  const newCols = [startX];
+  rects.forEach(function (r) {
+    const nx = r.x + r.w + PLACE_GAP_X;
+    if (nx >= startX && newCols.indexOf(nx) === -1) newCols.push(nx);
+  });
+  newCols.sort(function (a, b) { return a - b; });
+
+  for (let ci = 0; ci < newCols.length; ci++) {
+    const colX = newCols[ci];
+    const blocked = rects.some(function (r) {
+      return colX < r.x + r.w + PLACE_GAP_X && r.x < colX + candW + PLACE_GAP_X;
+    });
+    if (!blocked) {
+      return { x: colX, y: PLACE_START_Y };
+    }
+  }
+
+  return { x: startX, y: PLACE_START_Y };
+}
+
+export function findNextCardPosition(d, positions) {
+  const collected = collectCanvasNodeRects(d, positions);
+  return findCardSlot(collected.rects, collected.sourceRects, collected.resourceXs, {
+    w: PLACE_MAX_NEW_W,
+    h: PLACE_NEW_CARD_H,
+  });
+}
+
+export function markClickPlaced(name, placed) {
+  if (!name) return;
+  if (placed === false) {
+    clickPlaced.delete(name);
+  } else {
+    clickPlaced.add(name);
+  }
+}
+
+function resolveClickPlacedOverlaps(d, triggerIds, grewIds, newlyAddedIds) {
+  if (!canvasEl || triggerIds.size === 0 || clickPlaced.size === 0) return false;
+  const collected = collectCanvasNodeRects(d, S.state.positions || {});
+  const rects = collected.rects;
+  if (rects.length < 2) return false;
+
+  const origPos = new Map();
+  rects.forEach(function (r) { origPos.set(r.id, { x: r.x, y: r.y }); });
+
+  const dirty = new Set(triggerIds);
+  let movedAny = false;
+  const maxSteps = rects.length * 2;
+
+  for (let step = 0; step < maxSteps; step++) {
+    let pair = null;
+    for (let i = 0; i < rects.length && !pair; i++) {
+      for (let j = i + 1; j < rects.length; j++) {
+        const a = rects[i];
+        const b = rects[j];
+        if (!dirty.has(a.id) && !dirty.has(b.id)) continue;
+        if (!clickPlaced.has(a.id) && !clickPlaced.has(b.id)) continue;
+        if (rectsOverlapWithGap(a, b, 1, 1)) {
+          pair = [a, b];
+          break;
+        }
+      }
+    }
+    if (!pair) break;
+
+    const a = pair[0];
+    const b = pair[1];
+    let mover;
+    if (clickPlaced.has(a.id) && !clickPlaced.has(b.id)) {
+      mover = a;
+    } else if (!clickPlaced.has(a.id) && clickPlaced.has(b.id)) {
+      mover = b;
+    } else {
+      const aNew = newlyAddedIds.has(a.id) ? 1 : 0;
+      const bNew = newlyAddedIds.has(b.id) ? 1 : 0;
+      if (aNew !== bNew) {
+        mover = aNew > bNew ? a : b;
+      } else {
+        const aGrew = grewIds.has(a.id) ? 0 : 1;
+        const bGrew = grewIds.has(b.id) ? 0 : 1;
+        if (aGrew !== bGrew) {
+          mover = aGrew > bGrew ? a : b;
+        } else {
+          const oa = origPos.get(a.id);
+          const ob = origPos.get(b.id);
+          mover = (oa.x < ob.x || (oa.x === ob.x && oa.y <= ob.y)) ? b : a;
+        }
+      }
+    }
+
+    const others = [];
+    const otherSources = [];
+    const otherXs = [];
+    for (let i = 0; i < rects.length; i++) {
+      const r = rects[i];
+      if (r.id === mover.id) continue;
+      others.push(r);
+      if (r.isSource) {
+        otherSources.push(r);
+      } else {
+        otherXs.push(r.x);
+      }
+    }
+
+    const nextPos = findCardSlot(others, otherSources, otherXs, {
+      w: mover.w,
+      h: mover.h,
+      preferPos: { x: mover.x, y: mover.y },
+    });
+    if (nextPos.x === mover.x && nextPos.y === mover.y) break;
+    mover.x = nextPos.x;
+    mover.y = nextPos.y;
+    const persist = !!(S.state.persistedKeys && S.state.persistedKeys.has(mover.id));
+    S.setPosition(mover.id, nextPos, persist);
+    const el = /** @type {HTMLElement | null} */ (canvasEl.querySelector('.node[data-id="' + escapeNodeId(mover.id) + '"]'));
+    if (el) {
+      el.style.left = nextPos.x + "px";
+      el.style.top = nextPos.y + "px";
+    }
+    dirty.add(mover.id);
+    movedAny = true;
+  }
+
+  return movedAny;
+}
 
 function getVisibleCanvasBounds(cwRect) {
   const cw = cwRect || (cwEl ? cwEl.getBoundingClientRect() : { left: 0, right: window.innerWidth, width: window.innerWidth, height: window.innerHeight });
@@ -999,13 +1259,23 @@ function render() {
   }
 
   const existing = new Map();
+  const prevSizes = new Map();
   canvasEl.querySelectorAll(".node").forEach(function (el) {
-    existing.set(el.getAttribute("data-id"), el);
+    const id = el.getAttribute("data-id");
+    existing.set(id, el);
+    if (id) {
+      const htmlEl = /** @type {HTMLElement} */ (el);
+      prevSizes.set(id, { w: htmlEl.offsetWidth, h: htmlEl.offsetHeight });
+    }
   });
   const desiredIds = new Set(desired.map(function (x) { return x.id; }));
+  clickPlaced.forEach(function (id) {
+    if (!desiredIds.has(id)) clickPlaced.delete(id);
+  });
   existing.forEach(function (el, id) {
     if (!desiredIds.has(id)) el.remove();
   });
+  const newlyAddedIds = new Set();
   desired.forEach(function (item) {
     const prev = existing.get(item.id);
     const temp = document.createElement("div");
@@ -1014,6 +1284,7 @@ function render() {
     if (!nextEl) return;
     if (!prev) {
       canvasEl.appendChild(nextEl);
+      newlyAddedIds.add(item.id);
     } else {
       prev.className = nextEl.className;
       if (prev.innerHTML !== nextEl.innerHTML) {
@@ -1029,6 +1300,23 @@ function render() {
     const el = canvasEl.querySelector('.node[data-id="' + CSS.escape(n) + '"]');
     if (el) applyCardSize(el, n);
   });
+  if (clickPlaced.size > 0) {
+    const grewIds = new Set();
+    const triggerIds = new Set();
+    canvasEl.querySelectorAll(".node[data-id]").forEach(function (el) {
+      const id = el.getAttribute("data-id");
+      if (!id) return;
+      const htmlEl = /** @type {HTMLElement} */ (el);
+      const prevSize = prevSizes.get(id);
+      if (prevSize && (htmlEl.offsetWidth > prevSize.w + 0.5 || htmlEl.offsetHeight > prevSize.h + 0.5)) {
+        grewIds.add(id);
+        triggerIds.add(id);
+      } else if (!prevSize && clickPlaced.has(id)) {
+        triggerIds.add(id);
+      }
+    });
+    resolveClickPlacedOverlaps(d, triggerIds, grewIds, newlyAddedIds);
+  }
   positionEmptyState();
   if (needsFit) {
     if (fitNodesToView(true) && schemaLoading.size === 0) {
@@ -1481,6 +1769,7 @@ function buildZoomControls() {
       S.clearPositions();
     }
     autoPlaced.clear();
+    clickPlaced.clear();
     lastLayoutSig = "";
     applyDependencyLayout(false);
     canvasEl.querySelectorAll(".node").forEach(function (el) {
@@ -1566,9 +1855,14 @@ function openCtxMenu(x, y, resName) {
           const to = window.prompt('Rename "' + resName + '" to:', resName);
           if (!to || to === resName) return;
           const wasAutoPlaced = autoPlaced.has(resName);
+          const wasClickPlaced = clickPlaced.has(resName);
           if (wasAutoPlaced) {
             autoPlaced.delete(resName);
             autoPlaced.add(to);
+          }
+          if (wasClickPlaced) {
+            clickPlaced.delete(resName);
+            clickPlaced.add(to);
           }
           if (cardSizes[resName]) {
             cardSizes[to] = cardSizes[resName];
@@ -1579,6 +1873,10 @@ function openCtxMenu(x, y, resName) {
               if (wasAutoPlaced) {
                 autoPlaced.delete(to);
                 autoPlaced.add(resName);
+              }
+              if (wasClickPlaced) {
+                clickPlaced.delete(to);
+                clickPlaced.add(resName);
               }
               if (cardSizes[to]) {
                 cardSizes[resName] = cardSizes[to];
@@ -1694,6 +1992,7 @@ function duplicateResource(src) {
       const maxX = Math.max(4, bounds.canvasMaxX - cardW - 16);
       const nx = Math.max(4, Math.min(maxX, p.x + 28));
       autoPlaced.delete(copyName);
+      clickPlaced.delete(copyName);
       S.setPosition(copyName, { x: nx, y: p.y + 28 }, true);
     }
     S.select(copyName);
@@ -1756,6 +2055,7 @@ function removeResource(name) {
         S.deletePosition(name);
       }
       autoPlaced.delete(name);
+      clickPlaced.delete(name);
       delete cardSizes[name];
     }
   });
@@ -2008,6 +2308,7 @@ function onPointerDown(e) {
     const isDrag = Math.abs(lx - start.x) > 3 || Math.abs(ly - start.y) > 3;
     if (isDrag) {
       autoPlaced.delete(name);             // a real drag: the user owns it now
+      clickPlaced.delete(name);
       S.setPosition(name, { x: lx, y: ly }, true);
     } else {
       S.setPosition(name, { x: lx, y: ly }, !autoPlaced.has(name));
@@ -2219,6 +2520,7 @@ async function onDrop(e) {
   const y = Math.max(4, pt.y - 16);
   const name = uniqueResourceName(d, entry.kind);
   autoPlaced.delete(name);
+  clickPlaced.delete(name);
   S.setPosition(name, { x: x, y: y }, true);
   S.select(name);
 
@@ -2288,6 +2590,7 @@ export function init(rootEl, deps) {
     const origRestore = S._restorePositions.bind(S);
     S._restorePositions = function (docObj) {
       needsFit = true;
+      clickPlaced.clear();
       return origRestore(docObj);
     };
   }
@@ -2417,6 +2720,7 @@ export function init(rootEl, deps) {
     const docName = (d && d.metadata && d.metadata.name) || null;
     if (lastDocName !== null && docName !== lastDocName) {
       needsFit = true;
+      clickPlaced.clear();
     }
     lastDocName = docName;
     if (selectedWire) {
