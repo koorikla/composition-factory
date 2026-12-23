@@ -167,8 +167,8 @@ test.describe('Drag to object popup field picker', () => {
     const inspector = page.locator('#insp');
     await expect(inspector).toBeVisible();
 
-    // Inspector shows warning under the bound wire
-    const wireWarn = inspector.locator('.wire-warn');
+    // Inspector shows warning under the bound wire (scope to .fld since .essentials also shows it)
+    const wireWarn = inspector.locator('.fld .wire-warn');
     await expect(wireWarn).toBeVisible();
     await expect(wireWarn).toContainText('optional param into required field');
   });

@@ -5,7 +5,8 @@
  * repeater) and the schema-derived fallback for kinds without a profile.
  * Field-level helpers that the field list also uses (entryOf, docMode,
  * uiMode, modeButtons, wireSelectHtml, isFieldEffectivelyRequired,
- * boundChipHtml) come in through the state delegates inspector.js wires.
+ * boundChipHtml, optParamWarnHtml) come in through the state delegates
+ * inspector.js wires.
  */
 
 import { esc } from "../../dom.js";
@@ -104,13 +105,16 @@ function essRowHead(label, path, type, m, extra) {
 
 /** The typed control for one path in its current mode: the wired chip or
  *  wire select, the raw editor, or a literal input shaped by the row's type. */
-function essValueControl(res, path, type, row, params, otherResources, otherStatusMap, env) {
+function essValueControl(res, path, type, row, params, otherResources, otherStatusMap, env, isRequired) {
   var entry = state.entryOf(res, path);
   var dm = state.docMode(entry);
   var m = state.uiMode[path] || dm;
   if (m === "w") {
-    if (dm === "w" && !state.uiMode[path] && entry) return state.boundChipHtml(res, path, entry);
-    return state.wireSelectHtml(path, type, params, otherResources, otherStatusMap, false, false, entry && entry.from, env);
+    if (dm === "w" && !state.uiMode[path] && entry) {
+      return state.boundChipHtml(res, path, entry) +
+        (state.optParamWarnHtml ? state.optParamWarnHtml(!!isRequired, entry.from, params) : "");
+    }
+    return state.wireSelectHtml(path, type, params, otherResources, otherStatusMap, false, !!isRequired, entry && entry.from, env);
   }
   if (m === "r") return rawEditorHtml(path, (dm === "r" && entry) ? entry.raw : "", false, res, params, otherResources, otherStatusMap);
   var val = (dm === "v" && entry) ? entry.value : "";
@@ -145,7 +149,7 @@ function exposeButton(res, path, row) {
 
 /** One row per <prefix>[i]: NAME plus a value control that takes a literal or
  *  a wire. Add appends index n; delete removes index i and renumbers. */
-function envRepeaterHtml(res, prefix, params, otherResources, otherStatusMap, env) {
+function envRepeaterHtml(res, prefix, params, otherResources, otherStatusMap, env, fieldByPath) {
   var idx = {};
   Object.keys(res.fields || {}).forEach(function (k) {
     var mm = k.indexOf(prefix + "[") === 0 && /^\[(\d+)\]\.(name|value)$/.exec(k.slice(prefix.length));
@@ -158,9 +162,10 @@ function envRepeaterHtml(res, prefix, params, otherResources, otherStatusMap, en
   rows.forEach(function (i) {
     var np = prefix + "[" + i + "].name", vp = prefix + "[" + i + "].value";
     var nEntry = state.entryOf(res, np);
+    var isEnvValReq = !!(fieldByPath && state.isFieldEffectivelyRequired(fieldByPath[vp] || null, res));
     h += '<div class="frow ess-env-row" data-env-row="' + i + '" style="align-items:flex-start">' +
       '<input class="val" data-v="' + esc(np) + '" value="' + esc(nEntry ? nEntry.value : "") + '" placeholder="NAME" style="flex:0 0 38%"' + ariaLabel("Environment variable name", np) + '>' +
-      '<div style="flex:1;min-width:0">' + essValueControl(res, vp, "string", { label: "Environment variable value" }, params, otherResources, otherStatusMap, env) + '</div>' +
+      '<div style="flex:1;min-width:0">' + essValueControl(res, vp, "string", { label: "Environment variable value" }, params, otherResources, otherStatusMap, env, isEnvValReq) + '</div>' +
       state.modeButtons(vp, state.uiMode[vp] || state.docMode(state.entryOf(res, vp)), false) +
       '<button class="del" data-env-row-del="' + esc(prefix) + '|' + i + '" title="Remove variable">&#215;</button></div>';
   });
@@ -187,6 +192,8 @@ function schemaEssentials(res, flds) {
 export function essentialsHtml(res, flds, doc, params, otherResources, otherStatusMap, env) {
   var profile = profileFor(res.kind, res.provider);
   var rows = profile && profile.essentials.length ? profile.essentials : schemaEssentials(res, flds);
+  var fieldByPath = {};
+  ((flds && flds.fields) || []).forEach(function (f) { fieldByPath[f.path] = f; });
   var isWl = res.provider === "k8s" && (res.kind === "Deployment" || res.kind === "StatefulSet" || res.kind === "DaemonSet");
   var isSvc = res.provider === "k8s" && res.kind === "Service";
   var cls = "insp-sec essentials" + (isWl ? " workload-card" : "") + (isSvc ? " service-card" : "");
@@ -198,11 +205,12 @@ export function essentialsHtml(res, flds, doc, params, otherResources, otherStat
   rows.forEach(function (row) {
     if (row.kind === "app-label") { h += appLabelRowHtml(res); return; }
     if (row.kind === "service-selector") { h += serviceSelectorRowHtml(res, doc); return; }
-    if (row.kind === "env") { h += envRepeaterHtml(res, row.prefix, params, otherResources, otherStatusMap, env); return; }
+    if (row.kind === "env") { h += envRepeaterHtml(res, row.prefix, params, otherResources, otherStatusMap, env, fieldByPath); return; }
+    var isReq = !!state.isFieldEffectivelyRequired(fieldByPath[row.path] || null, res);
     var m = state.uiMode[row.path] || state.docMode(state.entryOf(res, row.path));
     h += '<div class="ess-row" data-ess-row="' + esc(row.path) + '" style="margin-bottom:6px">' +
       essRowHead(row.label, row.path, row.type, m, exposeButton(res, row.path, row)) +
-      essValueControl(res, row.path, row.type, row, params, otherResources, otherStatusMap, env) + '</div>';
+      essValueControl(res, row.path, row.type, row, params, otherResources, otherStatusMap, env, isReq) + '</div>';
   });
   return h + '</div>';
 }

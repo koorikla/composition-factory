@@ -53,6 +53,12 @@ function isOptParamWire(fromVal, params) {
   return !isParamRequired(params, parsed.param);
 }
 
+/** Warning badge shown beneath a required field wired from an optional XRD parameter. */
+function optParamWarnHtml(isRequired, fromVal, params) {
+  if (!isRequired || !fromVal || !isOptParamWire(fromVal, params)) return "";
+  return '<div style="margin-top:2px"><span class="wire-warn" style="color:var(--warn);font-size:10px" title="Optional parameter wired to required field: render will omit if missing">&#9888; optional param into required field</span></div>';
+}
+
 function formatWireBinding(fromExpr, targetRes, targetPath) {
   if (!fromExpr || typeof fromExpr !== "string") return "";
   var parsed = parseFrom(fromExpr);
@@ -373,9 +379,7 @@ function wireSelectHtml(path, fieldType, params, otherResources, otherStatusMap,
   }
 
   h += '<option value="__new__">+ new XRD parameter&#8230;</option></select></div>';
-  if (isRequired && currentFrom && isOptParamWire(currentFrom, params)) {
-    h += '<div style="margin-top:2px"><span class="wire-warn" style="color:var(--warn);font-size:10px" title="Optional parameter wired to required field: render will omit if missing">&#9888; optional param into required field</span></div>';
-  }
+  h += optParamWarnHtml(isRequired, currentFrom, params);
   if (pendingNewParam === npKey) {
     var npReq = defaultNewParamReq !== undefined ? !!defaultNewParamReq : !!isRequired;
     h += '<div class="frow" style="margin-top:4px;margin-bottom:0">' +
@@ -432,10 +436,7 @@ function fieldRow(res, f, params, otherResources, otherStatusMap, env) {
   if (isMap) {
     if (m === "w") {
       if (dm === "w" && !uiMode[f.path] && entry) {
-        h += boundChipHtml(res, f.path, entry);
-        if (isReq && isOptParamWire(entry.from, params)) {
-          h += '<div style="margin-top:2px"><span class="wire-warn" style="color:var(--warn);font-size:10px" title="Optional parameter wired to required field: render will omit if missing">&#9888; optional param into required field</span></div>';
-        }
+        h += boundChipHtml(res, f.path, entry) + optParamWarnHtml(isReq, entry.from, params);
       } else {
         h += wireSelectHtml(f.path, f.type, params, otherResources, otherStatusMap, false, !!isReq, entry && entry.from, env);
       }
@@ -492,10 +493,7 @@ function fieldRow(res, f, params, otherResources, otherStatusMap, env) {
   } else {
     if (m === "w") {
       if (dm === "w" && !uiMode[f.path] && entry) {
-        h += boundChipHtml(res, f.path, entry);
-        if (isReq && isOptParamWire(entry.from, params)) {
-          h += '<div style="margin-top:2px"><span class="wire-warn" style="color:var(--warn);font-size:10px" title="Optional parameter wired to required field: render will omit if missing">&#9888; optional param into required field</span></div>';
-        }
+        h += boundChipHtml(res, f.path, entry) + optParamWarnHtml(isReq, entry.from, params);
       } else {
         h += wireSelectHtml(f.path, f.type, params, otherResources, otherStatusMap, false, !!isReq, entry && entry.from, env);
       }
@@ -547,9 +545,7 @@ function envelopeFieldRow(res, f, params, otherResources, otherStatusMap, env) {
         '<span class="x" role="button" tabindex="0" data-env-unwire="' + esc(f.path) + '" title="Remove wire">&#215;</span>' +
         (envFullBinding ? '<div class="bound-binding-detail" style="color:' + wireCol + '">' + esc(envFullBinding) + '</div>' : '') +
         '</div>';
-      if (isEffectiveReq && !isXr && isOptParamWire(entry.from, params)) {
-        h += '<div style="margin-top:2px"><span class="wire-warn" style="color:var(--warn);font-size:10px" title="Optional parameter wired to required field: render will omit if missing">&#9888; optional param into required field</span></div>';
-      }
+      h += optParamWarnHtml(isEffectiveReq && !isXr, entry.from, params);
     } else {
       h += wireSelectHtml(f.path, f.type, params, otherResources, otherStatusMap, true, !!isEffectiveReq, isXr ? "$xr" : (entry && entry.from), env, !!(f.required && !isAuto));
     }
@@ -1487,7 +1483,7 @@ Object.defineProperties(state, {
 Object.assign(state, {
   render, op, selectedResource, entryOf, envelopeEntryOf, docMode, setField, setEnvelopeField,
   updateEnvSelection, renameEnvKey, setEnvKeyField, deleteEnvKey, addEnvKey, removeWire, snapshotFocusedEdit, restoreFocusedEdit,
-  modeButtons, wireSelectHtml, isFieldEffectivelyRequired, boundChipHtml
+  modeButtons, wireSelectHtml, isFieldEffectivelyRequired, boundChipHtml, optParamWarnHtml
 });
 
 var initialized = false;
