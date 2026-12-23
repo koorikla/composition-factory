@@ -2563,12 +2563,18 @@ func parsePipelineComposition(pipeline []any, bp *blueprint.Blueprint, opts Opti
 	return nil
 }
 
+type deferredCompositeStatusDoc struct {
+	doc          map[string]any
+	placeholders []string
+}
+
 func parsePipelineCompositionWithTracker(pipeline []any, bp *blueprint.Blueprint, opts Options, report *LossReport, nameMapping map[string]string, hasXRD bool, tracker *paramDefaultTracker) error {
 	type parsedStep struct {
 		step       blueprint.PipelineStep
 		pkgAssumed bool
 	}
 	var otherSteps []parsedStep
+	var statusDocs []deferredCompositeStatusDoc
 	seenEngineStep := false
 
 	for _, stepRaw := range pipeline {
@@ -2606,7 +2612,7 @@ func parsePipelineCompositionWithTracker(pipeline []any, bp *blueprint.Blueprint
 			}
 
 			if tmpl != "" {
-				if err := parseGoTemplateBodyWithTracker(tmpl, bp, opts, report, nameMapping, tracker); err != nil {
+				if err := parseGoTemplateBodyWithTracker(tmpl, bp, opts, report, nameMapping, tracker, &statusDocs); err != nil {
 					return fmt.Errorf("parse go template: %w", err)
 				}
 			} else if isFileSystem {
@@ -2629,7 +2635,7 @@ func parsePipelineCompositionWithTracker(pipeline []any, bp *blueprint.Blueprint
 					}
 					report.Record("fileSystem.dir", reason)
 				} else {
-					if err := parseGoTemplateBodyWithTracker(combinedTmpl, bp, opts, report, nameMapping, tracker); err != nil {
+					if err := parseGoTemplateBodyWithTracker(combinedTmpl, bp, opts, report, nameMapping, tracker, &statusDocs); err != nil {
 						return fmt.Errorf("parse go template: %w", err)
 					}
 				}
@@ -2891,6 +2897,9 @@ func parsePipelineCompositionWithTracker(pipeline []any, bp *blueprint.Blueprint
 		finalSteps = append(finalSteps, s)
 	}
 	bp.Spec.Pipeline = finalSteps
+	for _, sd := range statusDocs {
+		adoptCompositeStatusDoc(sd.doc, bp, sd.placeholders, report, nameMapping)
+	}
 	return nil
 }
 
@@ -3287,7 +3296,7 @@ func extractForEachGuard(text string, bp *blueprint.Blueprint, report *LossRepor
 	return result
 }
 
-func parseGoTemplateBodyWithTracker(tmpl string, bp *blueprint.Blueprint, opts Options, report *LossReport, nameMapping map[string]string, tracker *paramDefaultTracker) error {
+func parseGoTemplateBodyWithTracker(tmpl string, bp *blueprint.Blueprint, opts Options, report *LossReport, nameMapping map[string]string, tracker *paramDefaultTracker, statusDocs *[]deferredCompositeStatusDoc) error {
 	tmpl = stripGoTemplateComments(tmpl)
 
 	// 0. Validate Go template syntax (actions must be balanced and well-formed)
@@ -3591,7 +3600,14 @@ func parseGoTemplateBodyWithTracker(tmpl string, bp *blueprint.Blueprint, opts O
 		var chunkCompResNames []string
 		for _, doc := range docs {
 			if isCompositeXRDStatusDoc(doc, bp, placeholderTable) {
-				adoptCompositeStatusDoc(doc, bp, placeholderTable, report, nameMapping)
+				if statusDocs != nil {
+					*statusDocs = append(*statusDocs, deferredCompositeStatusDoc{
+						doc:          doc,
+						placeholders: placeholderTable,
+					})
+				} else {
+					adoptCompositeStatusDoc(doc, bp, placeholderTable, report, nameMapping)
+				}
 				recoveredCompositeStatus = true
 				continue
 			}
@@ -3738,13 +3754,17 @@ func adoptCompositeStatusDoc(doc map[string]any, bp *blueprint.Blueprint, placeh
 	if !ok || len(statusMap) == 0 {
 		return
 	}
+	hadStatus := bp.Spec.XRD.Status != nil
 	if bp.Spec.XRD.Status == nil {
 		bp.Spec.XRD.Status = make(map[string]blueprint.Parameter)
 	}
-	extractCompositeStatusFields(statusMap, bp.Spec.XRD.Status, "xrd.status", placeholders, report, nameMapping)
+	extractCompositeStatusFields(statusMap, bp.Spec.XRD.Status, "xrd.status", placeholders, report, nameMapping, bp)
+	if !hadStatus && len(bp.Spec.XRD.Status) == 0 {
+		bp.Spec.XRD.Status = nil
+	}
 }
 
-func extractCompositeStatusFields(src map[string]any, dst map[string]blueprint.Parameter, pathPrefix string, placeholders []string, report *LossReport, nameMapping map[string]string) {
+func extractCompositeStatusFields(src map[string]any, dst map[string]blueprint.Parameter, pathPrefix string, placeholders []string, report *LossReport, nameMapping map[string]string, bp *blueprint.Blueprint) {
 	keys := make([]string, 0, len(src))
 	for k := range src {
 		keys = append(keys, k)
@@ -3785,7 +3805,7 @@ func extractCompositeStatusFields(src map[string]any, dst map[string]blueprint.P
 					Properties: make(map[string]blueprint.Parameter),
 				}
 			}
-			extractCompositeStatusFields(val, param.Properties, fieldPath+".properties", placeholders, report, nameMapping)
+			extractCompositeStatusFields(val, param.Properties, fieldPath+".properties", placeholders, report, nameMapping, bp)
 			if len(param.Properties) > 0 || hasExisting {
 				dst[k] = param
 			}
@@ -3811,9 +3831,20 @@ func extractCompositeStatusFields(src map[string]any, dst map[string]blueprint.P
 				report.Record(fieldPath, fmt.Sprintf("unsupported composite status reference %q (must reference resource status)", targetKind+"."+targetField))
 				continue
 			}
-			if nameMapping != nil && nameMapping[srcRes] != "" {
-				srcRes = nameMapping[srcRes]
+			decl := resolveTargetResource(bp, srcRes, nameMapping)
+			if decl == nil {
+				report.Record(fieldPath, fmt.Sprintf("composite status references unknown resource %q (not in composed resources)", srcRes))
+				continue
 			}
+			if decl.ForEach != "" {
+				if srcRes != decl.Name {
+					report.Record(fieldPath, fmt.Sprintf("composite status references looped resource %q (resolved to %q, forEach: %s), which cannot be referenced as an un-indexed status wire", srcRes, decl.Name, decl.ForEach))
+				} else {
+					report.Record(fieldPath, fmt.Sprintf("composite status references looped resource %q (forEach: %s), which cannot be referenced as an un-indexed status wire", decl.Name, decl.ForEach))
+				}
+				continue
+			}
+			resolvedRes := decl.Name
 			statusPath := targetField
 			if targetKind == "status.atProvider" {
 				statusPath = "atProvider." + targetField
@@ -3830,7 +3861,11 @@ func extractCompositeStatusFields(src map[string]any, dst map[string]blueprint.P
 				continue
 			}
 
-			from := "resources." + srcRes + ".status." + statusPath
+			from := "resources." + resolvedRes + ".status." + statusPath
+			if _, err := blueprint.ParseFrom(from); err != nil {
+				report.Record(fieldPath, fmt.Sprintf("composite status wire %q is not supported in blueprint: %v", from, err))
+				continue
+			}
 			if hasExisting && existing.Type != "" && existing.Type != "object" {
 				existing.From = from
 				dst[k] = existing
